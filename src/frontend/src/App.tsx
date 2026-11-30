@@ -4,12 +4,17 @@ import type { AppView } from './components/layout/AppShell'
 import DashboardPage from './components/dashboard/DashboardPage'
 import H2HTrackingPage from './components/h2h/H2HTrackingPage'
 import MlosQcPage from './components/mlos/MlosQcPage'
+import DuplicateCheckerPage from './components/mlos/DuplicateCheckerPage'
+import CoordinateReviewPage from './components/mlos/CoordinateReviewPage'
 import MlosOpsPage from './components/mlosOps/MlosOpsPage'
 import UuidCheckerPage from './components/uuidChecker/UuidCheckerPage'
 import ReachAnalysisPage from './components/reach/ReachAnalysisPage'
+import DeviceTrackingPage from './components/deviceTracking/DeviceTrackingPage'
 import ContactAnalysisPage from './components/contactAnalysis/ContactAnalysisPage'
 import PostImplementationPage from './components/postImplementation/PostImplementationPage'
 import TargetAreaPage from './components/targetArea/TargetAreaPage'
+import TargetAreaBufferPage from './components/targetArea/TargetAreaBufferPage'
+import CheckoutPage from './components/checkout/CheckoutPage'
 import MicroplanCombinePage from './components/microplan/MicroplanCombinePage'
 import ValidateDipPage from './components/microplanValidate/ValidateDipPage'
 import DipMergerPage from './components/dipMapMerger/DipMergerPage'
@@ -18,6 +23,7 @@ import TracksPage from './components/compilerTracks/TracksPage'
 import DisaggregatePage from './components/compilerDisaggregate/DisaggregatePage'
 import LgaDataPage from './components/compilerLgaData/LgaDataPage'
 import DailyReportPage from './components/dailyReport/DailyReportPage'
+import ReliabilityPage from './components/reliability/ReliabilityPage'
 
 const VIEW_META: Record<AppView, { title: string; subtitle: string }> = {
   dashboard: {
@@ -33,6 +39,16 @@ const VIEW_META: Record<AppView, { title: string; subtitle: string }> = {
     title: 'MLoS · QC & Validation',
     subtitle: 'POST /qc/validation — comprehensive spatial and attribute QC on a master list of settlements.',
   },
+  'mlos-duplicate-checker': {
+    title: 'MLoS · Duplicate Checker',
+    subtitle:
+      'POST /duplicate-deep-search/ — find pairs of likely-duplicate settlements within each ward by name similarity and coordinate distance, and record a review decision for each.',
+  },
+  'mlos-coordinate-review': {
+    title: 'MLoS · Coordinate Review',
+    subtitle:
+      'POST /coordinate_review/ — judge whether a settlement’s original coordinate should be kept, using agreement between sources (not a per-source pass/fail score) as the guide for the analyst.',
+  },
   'mlos-ops': {
     title: 'MLoS · Standardize / Fixer / Update',
     subtitle:
@@ -46,6 +62,11 @@ const VIEW_META: Record<AppView, { title: string; subtitle: string }> = {
     title: 'REACH Analysis',
     subtitle: 'POST /validation — triangulate settlement visitation across multiple campaign data sources and methods.',
   },
+  'device-tracking': {
+    title: 'Team & Device Tracking',
+    subtitle:
+      'POST /tracking/devices — review which teams and devices sent GPS tracks each day: deployment, reporting, missed work days, device and work-rate flags, and invalid or shared team codes.',
+  },
   'contact-analysis': {
     title: 'Contact Analysis',
     subtitle:
@@ -54,6 +75,16 @@ const VIEW_META: Record<AppView, { title: string; subtitle: string }> = {
   'target-area': {
     title: 'Target Area Generator',
     subtitle: 'POST /ta/generate_ta — generate voronoi and gridded target-area extents from a master list of settlements.',
+  },
+  'target-area-buffer': {
+    title: 'Target Area · Buffer',
+    subtitle:
+      'POST /ta/generate_ta/buffer — generate a buffer-based voronoi and gridded target area directly from a planned settlement list, for RES/RIC and Nomadic vaccination activities.',
+  },
+  'campaign-checkout': {
+    title: 'Campaign · Checkout Update',
+    subtitle:
+      'POST /campaign/checkout — bring a versioned SpatiaLite checkout up to date with a new MLoS: changed settlements are updated, new ones added and ones no longer in the MLoS removed, then download the updated database.',
   },
   'microplan-combine': {
     title: 'Microplan · Combine DMP Files',
@@ -78,17 +109,17 @@ const VIEW_META: Record<AppView, { title: string; subtitle: string }> = {
   'compiler-tracks': {
     title: 'Compiler · Tracks',
     subtitle:
-      'POST /compiler/tracks — combine individual GPS track files into one geospatial dataset, optionally clipped to a state boundary, and view every compiled point on a map.',
+      'POST /compiler/tracks — combine individual GPS track files into one geospatial dataset, optionally clipped to a state boundary, and download it as a GeoPackage.',
   },
   'compiler-disaggregate': {
     title: 'Compiler · Disaggregate MLoS',
     subtitle:
-      'POST /compiler/disaggregate — split a Master List of Settlements into one Excel sheet per LGA or per Ward, each formatted with borders and data-validation rules.',
+      'POST /compiler/disaggregate — split a Master List of Settlements into one Excel sheet per State, LGA or Ward, each formatted with borders and data-validation rules.',
   },
   'compiler-lga-data': {
     title: 'Compiler · Combine LGA Data',
     subtitle:
-      "POST /compiler/lga_data — merge per-LGA validation datasets into one combined dataset (though as written the route can't complete against realistic input — see the caveat on the page).",
+      'POST /compiler/lga_data — merge per-LGA validation datasets into one combined dataset.',
   },
   'daily-report': {
     title: 'Reporting · Daily Report',
@@ -99,6 +130,11 @@ const VIEW_META: Record<AppView, { title: string; subtitle: string }> = {
     title: 'Reporting · Post Implementation Report',
     subtitle:
       'POST /reports/post — per-LGA summary pie charts and ward-level breakdown bar charts across a campaign settlement list, rendered live from the Plotly figures the backend returns.',
+  },
+  reliability: {
+    title: 'Operations · Reliability',
+    subtitle:
+      'GET /jobs/stats · GET /incidents · GET /ready — success rate against the 95% target, mean time to resolve, failure causes, incidents and backend readiness across every tool.',
   },
 }
 
@@ -131,6 +167,12 @@ export default function App() {
       <div className={viewClass('mlos-qc', view)}>
         <MlosQcPage />
       </div>
+      <div className={viewClass('mlos-duplicate-checker', view)}>
+        <DuplicateCheckerPage />
+      </div>
+      <div className={viewClass('mlos-coordinate-review', view)}>
+        <CoordinateReviewPage />
+      </div>
       <div className={viewClass('mlos-ops', view)}>
         <MlosOpsPage />
       </div>
@@ -140,11 +182,20 @@ export default function App() {
       <div className={viewClass('reach', view)}>
         <ReachAnalysisPage />
       </div>
+      <div className={viewClass('device-tracking', view)}>
+        <DeviceTrackingPage />
+      </div>
       <div className={viewClass('contact-analysis', view)}>
         <ContactAnalysisPage />
       </div>
       <div className={viewClass('target-area', view)}>
         <TargetAreaPage />
+      </div>
+      <div className={viewClass('target-area-buffer', view)}>
+        <TargetAreaBufferPage />
+      </div>
+      <div className={viewClass('campaign-checkout', view)}>
+        <CheckoutPage />
       </div>
       <div className={viewClass('microplan-combine', view)}>
         <MicroplanCombinePage />
@@ -172,6 +223,9 @@ export default function App() {
       </div>
       <div className={viewClass('post-implementation', view)}>
         <PostImplementationPage />
+      </div>
+      <div className={viewClass('reliability', view)}>
+        <ReliabilityPage active={view === 'reliability'} />
       </div>
     </AppShell>
   )

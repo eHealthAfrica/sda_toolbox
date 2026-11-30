@@ -1,9 +1,6 @@
-import tempfile
-
 import numpy as np
 import pandas as pd
 from fastapi import APIRouter, UploadFile
-from fastapi.responses import FileResponse
 
 from toolbox.models import State
 from toolbox.utils import timer, logger
@@ -12,6 +9,9 @@ from toolbox.mlos.transform import standardize_mlos_records
 from toolbox.tools import issues_counter, generate_output_name
 from toolbox.mlos.validation.review.run_validate import run_settlements_qc
 from toolbox.mlos import get_admin_col, detect_unique_admin_field, construct_new_unique
+from toolbox.dataops import mlos as mlos_checks
+from toolbox.utils.offload import run_heavy
+from toolbox.utils.tempfiles import afile_response
 
 
 router = APIRouter()
@@ -28,8 +28,7 @@ def flag_settlements(settlement_data: pd.DataFrame, report_cols: list[str]):
 
 @timer(title='MLoS Validation')
 @router.post('/qc/validation', tags=['MLoS'])
-async def validate_mlos(mlos_file_path: UploadFile, state: State, standardize: bool=None,
-                        consistency: bool=True, deep_search: bool=None):
+async def validate_mlos(mlos_file_path: UploadFile, standardize: bool=None, consistency: bool=True, deep_search: bool=None):
     """
     Conduct Comprehensive QC on MLoS data including spatial and attributes checks
 
@@ -37,9 +36,6 @@ async def validate_mlos(mlos_file_path: UploadFile, state: State, standardize: b
     -----------
     mlos_file_path: str
         file path of the mlos data <br>
-
-    state:  State
-        State of MLoS Data. State information is used to retrieve ward boundary for admin boundary checks.
 
     standardize: bool
         standardize MLoS before running QC. The Default value is True. Set to False or leave blank to run QC based on MLoS
@@ -59,29 +55,38 @@ async def validate_mlos(mlos_file_path: UploadFile, state: State, standardize: b
     """
 
     mlos_data: pd.DataFrame = await read_dataset(mlos_file_path)
-    state_col = get_admin_col(mlos_data, 'state', 'ignore')
-    if not state_col:
-        state_col = "state_name"
-        mlos_data[state_col] = state.value
+    get_admin_col(mlos_data, 'state', 'raise')
 
-    if standardize:
-        print('Standardizing MLoS Records')
-        mlos_data = standardize_mlos_records(mlos_data)
+    def prepare(data: pd.DataFrame) -> tuple[pd.DataFrame, str, bool]:
+        if standardize:
+            print('Standardizing MLoS Records')
+            data = standardize_mlos_records(data)
 
-    unique_col = detect_unique_admin_field(mlos_data)
-    if not unique_col:
-        unique_col = 'unique_code'
-        mlos_data = construct_new_unique(mlos_data, unique_col)
+        unique_col = detect_unique_admin_field(data)
+        built = not unique_col
+        if built:
+            unique_col = 'unique_code'
+            data = construct_new_unique(data, unique_col)
+        return data, unique_col, built
 
-    qc_ed_mlos: pd.DataFrame = await run_settlements_qc(mlos_data, unique_col, state, consistency, deep_search)
+    mlos_data, unique_col, unique_code_built = await run_heavy(prepare, mlos_data)
 
-    temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".csv")
-    qc_ed_mlos.to_csv(temp_file.name, index=False)
-    temp_file.close()
+    # Stops early, with a message that says what to fix, if the QC cannot run on this file (an empty file,
+    # no coordinate columns); `report` also collects warnings for the X-Data-Warning header.
+    report = await run_heavy(mlos_checks.validate_input, mlos_data, unique_col, unique_code_built=unique_code_built)
+    records_checked = len(mlos_data)
+
+    qc_ed_mlos: pd.DataFrame = await run_settlements_qc(mlos_data, unique_col, consistency, deep_search)
+    mlos_checks.check_output(report, qc_ed_mlos, records_checked)
 
     save_name = generate_output_name(mlos_file_path.filename, 'csv', 'QC')
-    return FileResponse(
-        temp_file.name,
-        media_type="text/csv",
-        filename=save_name
+    return await afile_response(
+        lambda path: qc_ed_mlos.to_csv(path, index=False), '.csv', 'text/csv', save_name, headers=report.headers())
+
+
+if __name__ == '__main__':
+    import asyncio
+    mlos_file = r"C:\Workspace\NEOC\IBRA\August Round\Compiled MLoS.xlsx"
+    asyncio.run(
+        validate_mlos(mlos_file,True, False)
     )

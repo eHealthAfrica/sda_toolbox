@@ -204,6 +204,34 @@ export function computeStateCoverage(
   return Array.from(byState.values()).sort((a, b) => b.total - a.total)
 }
 
+// toolbox/campaign/visitation_analysis.py writes 'time_spent_mins' onto every
+// row (= that settlement's track_count, i.e. minutes of GPS track coverage)
+// alongside the bucketed 'Time Spent' string SettlementListTable already
+// shows (classify_time_spent, campaign_tools.py) — this sums the raw minutes
+// for a "Total time spent" title card, something the bucketed column can't
+// give you. Not every row has a track — toNumber returns null for those and
+// they're skipped rather than counted as 0, though the numeric result is the
+// same either way.
+export function computeTotalTimeSpent(records: SettlementRecord[], column = 'time_spent_mins'): number {
+  let total = 0
+  for (const record of records) {
+    const minutes = toNumber(record[column])
+    if (minutes !== null) total += minutes
+  }
+  return total
+}
+
+// Formats a raw minute count as "Xh Ym" (or just "Ym" under an hour) for the
+// time-spent title card — matching formatDuration's style elsewhere in the
+// app (DashboardPage.tsx) without pulling in its ms-based variant.
+export function formatMinutesSpent(totalMinutes: number): string {
+  const whole = Math.round(totalMinutes)
+  const hours = Math.floor(whole / 60)
+  const minutes = whole % 60
+  if (hours <= 0) return `${minutes.toLocaleString()}m`
+  return `${hours.toLocaleString()}h ${minutes}m`
+}
+
 export interface MapPoint {
   latitude: number
   longitude: number

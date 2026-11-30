@@ -1,16 +1,22 @@
 import io
 import os
+import re
+import sqlite3
 import string
 import zipfile
 import tempfile
 import logging
 from pathlib import Path
-from typing import Literal, Any
+from typing import Literal, Any, Callable, Iterable
 from datetime import datetime
+from functools import wraps
 
 import pandas as pd
 from tqdm import tqdm
+from starlette.concurrency import run_in_threadpool
 
+from toolbox.models.db import Availability, Reasons, UUIDResponse, UUIDResponses
+from toolbox.tools import is_empty
 from toolbox.configs import CONFIG
 from toolbox.reporting import Report
 from toolbox.exceptions import MissingConfiguration, DataError
@@ -47,7 +53,6 @@ def parse_read_parameters_ii(parameters: dict[str, Any]):
     values = {}
     for field, value in parameters.items():
         placeholder = field.split('_')[0][:3]
-        # value_map = f"({placeholder})" if len(value_ls)>1 else placeholder
         field_query = f"{field} = ANY(:{placeholder})"
         queries.append(field_query)
         values[placeholder] = value if isinstance(value, list) else [value]
@@ -93,7 +98,8 @@ def generate_output_name(input_file_name: str, ext: str, suffix: str=None):
 async def save_uploaded_file(upload_file: Any, temp_dir, factor:int =1):
     """Stream the upload to disk without loading entirely into memory"""
     logging.info('Saving to Temporary Folder')
-    zip_path = os.path.join(temp_dir, upload_file.filename)
+    filename = upload_file.filename if hasattr(upload_file, 'filename') else os.path.basename(upload_file)
+    zip_path = os.path.join(temp_dir, filename)
     with open(zip_path, "wb") as f:
         while contents := await upload_file.read((1024*factor) * (1024*factor)):  # 1MB chunks
             f.write(contents)
@@ -198,6 +204,16 @@ async def aggregate_validated_data(validated_data_files: Any):
     return dataset
 
 
+def _read_workbook_sheets(content: bytes, filename: str) -> dict[str, pd.DataFrame]:
+    """Every sheet of an Excel workbook as a DataFrame (blocking pandas work, run in a worker thread)."""
+    content_io = io.BytesIO(content)
+    sheet_names: list[str] = pd.ExcelFile(content_io).sheet_names
+    return {
+        sheet_name: pd.read_excel(content_io, sheet_name=sheet_name)
+        for sheet_name in tqdm(sheet_names, desc=f'Reading {filename}')
+    }
+
+
 async def read_compiled_data(validated_data_files: Any) -> dict[str, pd.DataFrame]:
     extension = validated_data_files.filename.split('.')[-1]
 
@@ -205,19 +221,26 @@ async def read_compiled_data(validated_data_files: Any) -> dict[str, pd.DataFram
         raise DataError('unknown data format', 'please provide a zipped or excel workbook')
 
     if extension == 'zip':
-        datasets = read_zip_file_in_memory_ii(validated_data_files)
+        datasets = await run_in_threadpool(read_zip_file_in_memory_ii, validated_data_files)
 
     else:
         read_data_files = await validated_data_files.read()
-        content_io = io.BytesIO(read_data_files)
-        # content = content_io.getvalue()
-        sheet_names: list[str] = pd.ExcelFile(content_io).sheet_names
-        datasets = {
-            sheet_name: pd.read_excel(content_io, sheet_name=sheet_name)
-            for sheet_name in tqdm(sheet_names)
-        }
+        datasets = await run_in_threadpool(_read_workbook_sheets, read_data_files, validated_data_files.filename)
 
     return datasets
+
+
+def value_is_uuid4(value: str | None):
+    if is_empty(value):
+        return False
+
+    uuid4 = CONFIG['REGEX']['UUID4']
+    regex_pattern = rf"{uuid4}"
+    check = re.match(regex_pattern, value)
+    if not check:
+        return False
+
+    return bool(check)
 
 
 def is_uuid4(series: pd.Series) -> bool:
@@ -264,3 +287,99 @@ def get_visitation_col(df: pd.DataFrame):
         return max(cols_idx, key=cols_idx.get) if cols_idx else None
 
     return review()
+
+CACHE_TABLE = 'uuid_reserve'
+UUID_CACHE_DB = '.\\data\\uuid_cache.db'
+
+
+def _open_uuid_cache() -> sqlite3.Connection:
+    """Open the UUID reservation database, creating the table on first use.
+
+    `created_at` is filled in by SQLite when a row is inserted (CURRENT_TIMESTAMP, in UTC)."""
+    db = sqlite3.connect(UUID_CACHE_DB)
+    db.execute(
+        f"CREATE TABLE IF NOT EXISTS {CACHE_TABLE} ("
+        "uuid TEXT PRIMARY KEY, "
+        "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+    )
+    return db
+
+
+# SQLite caps how many `?` one statement may carry (999 on older builds), so lookups go in chunks.
+_LOOKUP_CHUNK = 500
+
+
+def search_uuid_cache_many(uuids: Iterable[str]) -> set[str]:
+    """The subset of `uuids` that is reserved. One connection and a few `IN (...)` queries, however many are asked."""
+    wanted = list(dict.fromkeys(uuids))
+    if not wanted:
+        return set()
+    db = _open_uuid_cache()
+    try:
+        found: set[str] = set()
+        for i in range(0, len(wanted), _LOOKUP_CHUNK):
+            chunk = wanted[i:i + _LOOKUP_CHUNK]
+            marks = ', '.join('?' * len(chunk))
+            found.update(row[0] for row in db.execute(f"SELECT uuid FROM {CACHE_TABLE} WHERE uuid IN ({marks})", chunk))
+        return found
+    finally:
+        db.close()
+
+
+def search_uuid_cache(uuid: str) -> bool:
+    return uuid in search_uuid_cache_many([uuid])
+
+
+def reserve_uuids(uuids: Iterable[str]) -> set[str]:
+    """Reserve each UUID and return the ones this call reserved.
+
+    A UUID somebody else reserved first (another request, even a moment ago) is left out of the answer. The
+    check and the insert are one statement (`INSERT OR IGNORE` on the primary key), so two requests for the same
+    new UUID cannot both win. A UUID repeated within `uuids` is reserved once."""
+    mine: set[str] = set()
+    db = _open_uuid_cache()
+    try:
+        with db:  # one transaction: commits on success, rolls back on error
+            for uuid in dict.fromkeys(uuids):
+                if db.execute(f"INSERT OR IGNORE INTO {CACHE_TABLE} (uuid) VALUES (?)", (uuid,)).rowcount == 1:
+                    mine.add(uuid)
+    finally:
+        db.close()
+    return mine
+
+
+def uuid_cache(func: Callable[..., UUIDResponse | UUIDResponses]):
+    """Reserve every UUID the wrapped endpoint reports Available, so it is not handed out twice.
+
+    Works on a single UUIDResponse and on UUIDResponses. If another request reserved one of them first, it is
+    changed to Not Available / Reserved instead of being reported Available twice."""
+    @wraps(func)
+    async def wrapper(*args, **kwargs):
+        result = await func(*args, **kwargs)
+        responses = result.response if isinstance(result, UUIDResponses) else [result]
+        available = [r for r in responses if r.is_available == Availability.AVAILABLE]
+        if not available:
+            return result
+
+        reserved = await run_in_threadpool(reserve_uuids, [str(r.uuid) for r in available])
+        for response in available:
+            if str(response.uuid) not in reserved:
+                response.is_available = Availability.NOT_AVAILABLE
+                response.reason = Reasons.RESERVED
+
+        return result
+
+    return wrapper
+
+
+def clear_uuid_cache() -> int:
+    """Delete every reserved UUID. Returns how many were removed.
+
+    For use once a new MLoS version has been loaded: the reserved UUIDs are in it by then, so
+    the settlements check finds them and the reservations are no longer needed."""
+    db = _open_uuid_cache()
+    try:
+        with db:  # commits on success, rolls back on error
+            return db.execute(f"DELETE FROM {CACHE_TABLE}").rowcount
+    finally:
+        db.close()
