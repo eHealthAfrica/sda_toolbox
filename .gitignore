@@ -28,4 +28,6 @@ node_modules/
 .DS_Store
 
 BACKEND_CHANGES_NEEDED.md
-DOCKERIZATION_PLAN.md
+DOCKERIZATION_PLAN.mdvenv/
+src/toolbox/logs/
+src/toolbox/data/
