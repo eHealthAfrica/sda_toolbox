@@ -1,3 +1,4 @@
+from typing import Annotated
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, HTTPException, Query
@@ -14,10 +15,11 @@ router = APIRouter()
 
 @router.get("/uuid_check", tags=['Accessor'],  response_model=UUIDResponse)
 @uuid_cache
-async def uuid_exist(uuid: UUID) -> UUIDResponse:
+async def uuid_exist(uuid: UUID, reserve: Annotated[bool, Query()] = True) -> UUIDResponse:
     settlements_table = CONFIG['DATASETS']['settlements']
     # Database calls block, so they run in a worker thread; this is not a heavy job, so it does not queue behind them.
-    found = await run_in_threadpool(lambda: ReadDBData(settlements_table, False).record_exists({'eha_guid': [str(uuid)]}))
+    found = await run_in_threadpool(
+        lambda: bool(ReadDBData(settlements_table, False).existing_values('eha_guid', [str(uuid)])))
     if found:
         return UUIDResponse(uuid=uuid, is_available=Availability.NOT_AVAILABLE, reason=Reasons.IN_MLOS)
 
@@ -25,7 +27,7 @@ async def uuid_exist(uuid: UUID) -> UUIDResponse:
     if await run_in_threadpool(search_uuid_cache, str(uuid)):
         return UUIDResponse(uuid=uuid, is_available=Availability.NOT_AVAILABLE, reason=Reasons.RESERVED)
 
-    # Available. `uuid_cache` reserves it on the way out.
+    # Available. `uuid_cache` reserves it on the way out unless `reserve=False`.
     return UUIDResponse(uuid=uuid, is_available=Availability.AVAILABLE)
 
 
@@ -53,18 +55,20 @@ async def batch_check_uuid_exist(uuids: list[UUID]) -> UUIDResponses:
     def check_all() -> list[UUIDResponse]:
         reader = ReadDBData(settlements_table, False)
         distinct = list(dict.fromkeys(str(uuid) for uuid in uuids))
-        in_mlos = {guid for guid in distinct if reader.record_exists({'eha_guid': [guid]})}
+        in_mlos = reader.existing_values('eha_guid', distinct)
         # One lookup for everything not in the MLoS, rather than one per UUID.
         reserved = search_uuid_cache_many(guid for guid in distinct if guid not in in_mlos)
 
         results = []
+        seen_available: set[str] = set()
         for uuid in uuids:
             guid = str(uuid)
             if guid in in_mlos:
                 results.append(UUIDResponse(uuid=uuid, is_available=Availability.NOT_AVAILABLE, reason=Reasons.IN_MLOS))
-            elif guid in reserved:
+            elif guid in reserved or guid in seen_available:
                 results.append(UUIDResponse(uuid=uuid, is_available=Availability.NOT_AVAILABLE, reason=Reasons.RESERVED))
             else:
+                seen_available.add(guid)
                 results.append(UUIDResponse(uuid=uuid, is_available=Availability.AVAILABLE))
         return results
 

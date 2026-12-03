@@ -110,6 +110,60 @@ class FallbackGridsWithNothingToGrid(unittest.TestCase):
         self.assertEqual(len(route.fallback_grids(voronoi)), 0)
 
 
+class GriddedFallbackAndCleanup(unittest.TestCase):
+    def test_cleanup_grids_drops_intermediate_cols_and_renames_residential(self):
+        route = load_route('target_area/ta_tools.py', geopandas=dict(GeoDataFrame=FakeGdf, overlay=fake_overlay))
+        df = pd.DataFrame({
+            'rowid': [1], 'unique_code': ['u1'], 'type': [None], 'type_1': ['BUA'], 'extent_type': ['DEFAULT'],
+            'Residential': [4], 'Non-Residential': [1], 'building_count': [5], 'geometry': ['g'],
+        })
+        cleaned = route.cleanup_grids(df)
+        self.assertEqual(cleaned['type'].tolist(), ['BUA'])
+        self.assertEqual(cleaned['building_count'].tolist(), [4])
+        self.assertNotIn('type_1', cleaned.columns)
+        self.assertNotIn('Non-Residential', cleaned.columns)
+
+    def test_build_settlement_grids_handles_empty_and_non_empty_base_grids(self):
+        seen_start_ids = []
+
+        def fake_fallback(missing, start_id=1):
+            seen_start_ids.append(start_id)
+            return FakeGdf({
+                'rowid': [start_id], 'unique_code': missing['unique_code'].tolist(),
+                'type': ['DEFAULT'], 'geometry': [1],
+            }, crs=CRS)
+
+        gridded = load_route(
+            'target_area/v1/gridded.py',
+            geopandas=dict(GeoDataFrame=FakeGdf, overlay=fake_overlay),
+            **{
+                'toolbox.spatial_mgr': dict(SpatialOps=SimpleNamespace(check_and_match_projection=lambda *a, **k: None)),
+                'toolbox.exceptions': dict(NoRecordsFound=RuntimeError),
+                'toolbox.target_area': dict(
+                    fallback_grids=fake_fallback,
+                    review_grids_by_building_class=lambda g: g.assign(status='Keep'),
+                    cleanup_grids=lambda g: g,
+                ),
+            },
+        )
+        voronoi = FakeGdf({'unique_code': ['s1'], 'type': ['DEFAULT'], 'geometry': [1]}, crs=CRS)
+        empty_base = FakeGdf({'rowid': pd.Series(dtype=int), 'unique_code': pd.Series(dtype=object),
+                              'type': pd.Series(dtype=object), 'geometry': []}, crs=CRS)
+        gridded.prepare_ta_grids = lambda *_a: empty_base
+        gridded.enrich_with_building_fp = lambda g, _fp: g.assign(weight=1.0, building_count=1)
+        res = gridded.build_settlement_grids(voronoi, FakeGdf(), FakeGdf(), 'unique_code')
+        self.assertEqual(seen_start_ids[-1], 1)
+        self.assertEqual(res['rowid'].tolist(), [1])
+
+        # Non-empty base grids should start fallback rowids at max(rowid) + 1
+        voronoi2 = FakeGdf({'unique_code': ['s1', 's2'], 'type': ['DEFAULT', 'DEFAULT'], 'geometry': [1, 2]}, crs=CRS)
+        base1 = FakeGdf({'rowid': [10], 'unique_code': ['s1'], 'type': ['DEFAULT'], 'geometry': [1]}, crs=CRS)
+        gridded.prepare_ta_grids = lambda _v, prof, _g: base1 if prof == 'NON-BUA' else empty_base
+        res2 = gridded.build_settlement_grids(voronoi2, FakeGdf(), FakeGdf(), 'unique_code')
+        self.assertEqual(seen_start_ids[-1], 11)
+        self.assertEqual(sorted(res2['rowid'].tolist()), [10, 11])
+
+
 class NoCrsLessGeometryFrames(unittest.TestCase):
     def test_a_frame_built_from_geometry_alone_names_its_crs(self):
         offenders = []

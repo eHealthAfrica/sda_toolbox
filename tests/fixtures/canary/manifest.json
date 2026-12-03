@@ -13,8 +13,8 @@
     },
     {
       "name": "database_lookup",
-      "path": "/uuid_check?uuid=00000000-0000-4000-8000-000000000001",
-      "expect": { "status": 200, "json_has": ["uuid", "exists"] }
+      "path": "/uuid_check?uuid=00000000-0000-4000-8000-000000000001&reserve=false",
+      "expect": { "status": 200, "json_has": ["uuid", "is_available"] }
     },
     {
       "name": "gts_device_tracking",

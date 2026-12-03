@@ -31,7 +31,10 @@ class FakeConnection:
 
     def execute(self, statement, params=None):
         self.engine.executed.append((str(statement), params))
-        return types.SimpleNamespace(fetchone=lambda: self.engine.geometry_row)
+        return types.SimpleNamespace(
+            fetchone=lambda: self.engine.geometry_row,
+            fetchall=lambda: self.engine.rows_for(params),
+        )
 
 
 class FakeEngine:
@@ -41,6 +44,11 @@ class FakeEngine:
         self.executed = []
         self.geometry_row = ('geom',)
         self.connections = []
+        self.table_values = set()
+
+    def rows_for(self, params):
+        vals = (params or {}).get('vals') or []
+        return [(v,) for v in vals if v in self.table_values]
 
     def connect(self):
         connection = FakeConnection(self)
@@ -138,6 +146,27 @@ class ReadDBDataTests(unittest.TestCase):
 
     def test_module_has_no_psycopg2_import_left(self):
         self.assertFalse(hasattr(readers, 'psycopg2'))
+
+    def test_existing_values_batches_chunks_on_one_connection(self):
+        reader, engine = make_reader()
+        engine.table_values = {'u1', 'u4'}
+        found = reader.existing_values('eha_guid', ['U1', 'u2', 'u3', 'u4', 'u5', 'U1'], chunk_size=2)
+        self.assertEqual(found, {'U1', 'u4'})
+        self.assertEqual(len(engine.connections), 1)
+        self.assertEqual(len(engine.executed), 3)
+        self.assertEqual(engine.disposed, 1)
+        self.assertEqual(engine.open_connections, 0)
+
+    def test_existing_values_empty_input_opens_no_connection(self):
+        reader, engine = make_reader()
+        self.assertEqual(reader.existing_values('eha_guid', []), set())
+        self.assertEqual(engine.connections, [])
+        self.assertEqual(engine.disposed, 0)
+
+    def test_existing_values_rejects_invalid_field_name(self):
+        reader, _ = make_reader()
+        with self.assertRaises(ValueError):
+            reader.existing_values('eha_guid; DROP TABLE x', ['u1'])
 
 
 if __name__ == '__main__':

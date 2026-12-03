@@ -114,7 +114,9 @@ def build_settlement_grids(state_voronoi: gpd.GeoDataFrame, footprint: gpd.GeoDa
     generated_grids = gridded_ta[unique_col].unique().tolist()
     voronoi_missing_grids = state_voronoi.loc[~state_voronoi[unique_col].isin(generated_grids)]
     if not voronoi_missing_grids.empty:
-        missing_grids = fallback_grids(voronoi_missing_grids, max(gridded_ta['rowid']))
+        max_id = gridded_ta['rowid'].max() if not gridded_ta.empty and 'rowid' in gridded_ta.columns else None
+        next_id = int(max_id) + 1 if pd.notna(max_id) else 1
+        missing_grids = fallback_grids(voronoi_missing_grids, next_id)
         gridded_ta = pd.concat([gridded_ta, missing_grids], ignore_index=True)
 
     if gridded_ta.empty:

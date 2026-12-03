@@ -851,6 +851,12 @@ class TestUuidRoutes(Responsive):
                 self.queries.append(guid)
                 return guid in self.in_mlos
 
+            def existing_values(inner, field, values):
+                time.sleep(SLOW * 0.85)
+                distinct = list(dict.fromkeys(values))
+                self.queries.append(distinct)
+                return {guid for guid in distinct if guid in self.in_mlos}
+
         def search_one(guid):
             time.sleep(SLOW * 0.85)
             return guid in self.reserved
@@ -876,7 +882,8 @@ class TestUuidRoutes(Responsive):
         self.reserved = {str(ids[1])}
         result = self.check(lambda: self.route.batch_check_uuid_exist(ids))
         self.assertEqual([r.uuid for r in result.response], ids)
-        self.assertEqual(len(self.queries), 3)
+        self.assertEqual(len(self.queries), 1)
+        self.assertEqual(len(self.queries[0]), 3)
         A, R = self.models.Availability, self.models.Reasons
         self.assertEqual([(r.is_available, r.reason) for r in result.response],
                          [(A.NOT_AVAILABLE, R.IN_MLOS), (A.NOT_AVAILABLE, R.RESERVED), (A.AVAILABLE, None)])
@@ -885,7 +892,11 @@ class TestUuidRoutes(Responsive):
         a, b = uuid.uuid4(), uuid.uuid4()
         result = self.check(lambda: self.route.batch_check_uuid_exist([a, b, a]))
         self.assertEqual([r.uuid for r in result.response], [a, b, a])
-        self.assertEqual(len(self.queries), 2, 'a repeated UUID is only looked up once')
+        self.assertEqual(len(self.queries), 1)
+        self.assertEqual(len(self.queries[0]), 2, 'a repeated UUID is only looked up once')
+        A, R = self.models.Availability, self.models.Reasons
+        self.assertEqual([(r.is_available, r.reason) for r in result.response],
+                         [(A.AVAILABLE, None), (A.AVAILABLE, None), (A.NOT_AVAILABLE, R.RESERVED)])
 
     def test_generate_returns_the_number_asked_for(self):
         result = self.check(lambda: self.route.generate_uuids(5))
@@ -939,7 +950,7 @@ ON_THE_LOOP_FORBIDDEN = {
     'apps/aggregators/tracks.py': {'clip_dataset', 'sjoin', 'to_file', 'clip_and_package'},
     'apps/campaign/submission_reviewer.py': {'review_submission'},
     'apps/campaign/target_area.py': {'generate_settlement_target_area', 'add_to_archive'},
-    'apps/db_access/uuid_checker.py': {'record_exists', 'ReadDBData'},
+    'apps/db_access/uuid_checker.py': {'record_exists', 'existing_values', 'ReadDBData'},
     'apps/mlos/coord_review.py': set(),
     'apps/mlos/duplicate_checker.py': {'duplicate_deep_search_protocol', 'construct_new_unique', 'detect_unique_admin_field'},
     'apps/mlos/fixer.py': {'auto_shift_points', 'populate_global_id', 'populate_takeoff_point'},

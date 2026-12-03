@@ -1331,6 +1331,31 @@ class UuidCacheStats(unittest.TestCase):
         self.assertEqual(h.clear_uuid_cache(), 3)
         self.assertEqual(h.uuid_cache_stats()['count'], 0)
 
+    def test_default_path_is_cross_platform_and_creates_parent_dir(self):
+        h = self.helper
+        default_path = h._resolve_uuid_cache_db()
+        self.assertTrue(os.path.isabs(default_path))  # not relative to the working directory, as '.\\data\\...' was
+        self.assertTrue(default_path.endswith(os.path.join('toolbox', 'data', 'uuid_cache.db')))
+        nested = os.path.join(tempfile.mkdtemp(prefix='uuid-cache-parent-'), 'nested', 'uuid_cache.db')
+        h.UUID_CACHE_DB = nested
+        h.reserve_uuids(['x'])
+        self.assertTrue(os.path.isfile(nested))
+
+    def test_uuid_cache_skips_reservation_when_reserve_is_false(self):
+        h = self.helper
+        from toolbox.models.db import Availability, UUIDResponse
+        import uuid as uuid_lib
+
+        @h.uuid_cache
+        async def probe(uid, reserve=True):
+            return UUIDResponse(uuid=uid, is_available=Availability.AVAILABLE)
+
+        u1, u2 = uuid_lib.uuid4(), uuid_lib.uuid4()
+        asyncio.run(probe(u1, reserve=False))
+        self.assertEqual(h.uuid_cache_stats()['count'], 0)
+        asyncio.run(probe(u2, reserve=True))
+        self.assertEqual(h.uuid_cache_stats()['count'], 1)
+
 
 if __name__ == '__main__':
     unittest.main()

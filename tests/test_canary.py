@@ -60,7 +60,7 @@ class FakeBackend:
                 elif self.path == '/ready':
                     self._reply(outer.ready_status, json.dumps(outer.ready_body).encode())
                 elif self.path.startswith('/uuid_check'):
-                    self._reply(200, b'{"uuid":"x","exists":"NOT EXISTS"}')
+                    self._reply(200, b'{"uuid":"x","is_available":"Available","reason":null}')
                 elif self.path.startswith('/tracking/gridded/archive/'):
                     buf = io.BytesIO()
                     with zipfile.ZipFile(buf, 'w') as z:
@@ -139,7 +139,7 @@ class CanaryCase(unittest.TestCase):
         self.manifest = {'checks': [
             {'name': 'platform_health', 'path': '/health', 'expect': {'json_equals': {'status': 'ok'}}},
             {'name': 'platform_ready', 'path': '/ready', 'expect': {'ready': True}},
-            {'name': 'database_lookup', 'path': '/uuid_check?uuid=u', 'expect': {'json_has': ['uuid', 'exists']}},
+            {'name': 'database_lookup', 'path': '/uuid_check?uuid=u&reserve=false', 'expect': {'json_has': ['uuid', 'is_available']}},
             {'name': 'gts', 'enabled': False, 'method': 'POST', 'path': '/tracking/devices',
              'query': {'activity_code': 'NIPD'}, 'files': {'tracks_file': 'gts/tracks.csv'},
              'expect': {'content_type': 'text/csv', 'min_rows': 1,

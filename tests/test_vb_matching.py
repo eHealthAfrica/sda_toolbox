@@ -126,5 +126,21 @@ class VaccineBuddyMatching(unittest.TestCase):
         self.assertEqual(result.loc[0, 'Team Code'], 'KN-XYZ-ABC1-CMP-007')
 
 
+class TeamCodeReview(unittest.TestCase):
+    def test_valid_team_code_passes(self):
+        row = pd.Series({'team_code': 'KN-ABC-DEF1-CMP-001', 'imei': '860001'})
+        self.assertIsNone(utils.team_code_review(row, 'CMP'))
+
+    def test_vbu_device_with_unmapped_code_is_exempt_case_insensitively(self):
+        for imei in ('VBU-123', 'vbu-123'):
+            row = pd.Series({'team_code': 'UNMAPPED', 'imei': imei})
+            self.assertIsNone(utils.team_code_review(row, 'CMP'))
+
+    def test_non_vbu_or_empty_imei_with_invalid_code_is_flagged(self):
+        for imei in ('860001', '', None):
+            row = pd.Series({'team_code': 'BAD-CODE', 'imei': imei})
+            self.assertEqual(utils.team_code_review(row, 'CMP'), 'Invalid Team Code')
+
+
 if __name__ == '__main__':
     unittest.main()

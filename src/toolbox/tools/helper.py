@@ -1,6 +1,7 @@
 import io
 import os
 import re
+import inspect
 import sqlite3
 import string
 import zipfile
@@ -20,6 +21,7 @@ from toolbox.tools import is_empty
 from toolbox.configs import CONFIG
 from toolbox.reporting import Report
 from toolbox.exceptions import MissingConfiguration, DataError
+from toolbox.utils.workspace import workspace
 
 
 def process_delimited_input(cols: str | list[str]) -> list[str] | None:
@@ -288,14 +290,31 @@ def get_visitation_col(df: pd.DataFrame):
 
     return review()
 
+@workspace
+def _toolbox_dir(folder: str = None) -> str:
+    return folder
+
+
+def _resolve_uuid_cache_db() -> str:
+    """<installed-package>/data/uuid_cache.db (/app/src/toolbox/data in Docker, the volume docker-compose.yml
+    mounts), resolved like job_tracker/store.py's jobs.sqlite3 rather than relative to the working directory."""
+    override = os.environ.get('UUID_CACHE_DB_PATH')
+    if override:
+        return override
+    return os.path.join(_toolbox_dir(), 'data', 'uuid_cache.db')
+
+
 CACHE_TABLE = 'uuid_reserve'
-UUID_CACHE_DB = '.\\data\\uuid_cache.db'
+UUID_CACHE_DB = _resolve_uuid_cache_db()
 
 
 def _open_uuid_cache() -> sqlite3.Connection:
     """Open the UUID reservation database, creating the table on first use.
 
     `created_at` is filled in by SQLite when a row is inserted (CURRENT_TIMESTAMP, in UTC)."""
+    parent = os.path.dirname(UUID_CACHE_DB)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
     db = sqlite3.connect(UUID_CACHE_DB)
     db.execute(
         f"CREATE TABLE IF NOT EXISTS {CACHE_TABLE} ("
@@ -348,14 +367,25 @@ def reserve_uuids(uuids: Iterable[str]) -> set[str]:
     return mine
 
 
+def _should_reserve(func: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> bool:
+    try:
+        bound = inspect.signature(func).bind_partial(*args, **kwargs)
+    except TypeError:
+        return True
+    return bool(bound.arguments.get('reserve', True))
+
+
 def uuid_cache(func: Callable[..., UUIDResponse | UUIDResponses]):
     """Reserve every UUID the wrapped endpoint reports Available, so it is not handed out twice.
 
     Works on a single UUIDResponse and on UUIDResponses. If another request reserved one of them first, it is
-    changed to Not Available / Reserved instead of being reported Available twice."""
+    changed to Not Available / Reserved instead of being reported Available twice. Pass `reserve=False` to
+    skip reserving (used by read-only health/canary probes)."""
     @wraps(func)
     async def wrapper(*args, **kwargs):
         result = await func(*args, **kwargs)
+        if not _should_reserve(func, args, kwargs):
+            return result
         responses = result.response if isinstance(result, UUIDResponses) else [result]
         available = [r for r in responses if r.is_available == Availability.AVAILABLE]
         if not available:

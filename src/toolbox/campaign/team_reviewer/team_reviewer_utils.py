@@ -159,11 +159,11 @@ def team_code_review(row: pd.Series, campaign_code: str):
     if match:
         return None
 
-    imei: str = str(row['imei'])
-    if not is_empty(imei):
+    raw_imei = row['imei']
+    if is_empty(raw_imei):
         return "Invalid Team Code"
 
-    if imei.startswith('vbu'):
+    if str(raw_imei).strip().upper().startswith('VBU'):
         return None
 
     return "Invalid Team Code"

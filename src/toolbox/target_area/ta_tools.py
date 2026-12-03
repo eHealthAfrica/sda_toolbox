@@ -470,13 +470,14 @@ def cleanup_grids(grids_data: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
 
         return type3
 
+    grids_data = grids_data.copy()
     grids_data['type'] = grids_data.apply(
-        lambda row: harmonize_type(row['type'], row['type_1'], row['extent_type']), axis=1)
+        lambda row: harmonize_type(row.get('type'), row.get('type_1'), row.get('extent_type')), axis=1)
 
-    (
-        grids_data.drop(columns=['type_1', 'extent_type', 'Non-Residential', 'building_count'])
-                   .rename(columns={'Residential': 'building_count'}, inplace=True)
-        )
+    drop_cols = ['type_1', 'extent_type', 'Non-Residential']
+    if 'Residential' in grids_data.columns:
+        drop_cols.append('building_count')
+    grids_data = grids_data.drop(columns=drop_cols, errors='ignore').rename(columns={'Residential': 'building_count'})
 
     cols_order = [
         'rowid', 'eha_guid', 'unique_code', 'state_name', 'lga_name', 'ward_name', 'settlement_name',

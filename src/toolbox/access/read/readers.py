@@ -1,7 +1,8 @@
 import io
+import re
 import logging
 import warnings
-from typing import Any
+from typing import Any, Iterable
 from pathlib import Path
 
 import pandas as pd
@@ -223,6 +224,29 @@ class ReadDBData(Reader):
             self.engine.dispose()
 
         return not res.empty
+
+    def existing_values(self, field: str, values: Iterable[str], chunk_size: int = 1000) -> set[str]:
+        """Return the subset of `values` already present in `self.db_table` (case-insensitive).
+
+        Uses one connection and chunks of `= ANY(:vals)` instead of one query and engine disposal per value."""
+        if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', field):
+            raise ValueError(f'Invalid field name: {field!r}')
+        distinct = list(dict.fromkeys(str(v) for v in values))
+        if not distinct:
+            return set()
+
+        stmt = text(f'SELECT DISTINCT LOWER({field}) FROM {self.db_table} WHERE LOWER({field}) = ANY(:vals)')
+        found_lower: set[str] = set()
+        try:
+            with self.engine.connect() as conn:
+                for i in range(0, len(distinct), chunk_size):
+                    chunk = [v.lower() for v in distinct[i:i + chunk_size]]
+                    rows = conn.execute(stmt, {'vals': chunk}).fetchall()
+                    found_lower.update(str(row[0]).lower() for row in rows if row and row[0] is not None)
+        finally:
+            self.engine.dispose()
+
+        return {v for v in distinct if v.lower() in found_lower}
 
     @cached_property
     def geo_col(self):
