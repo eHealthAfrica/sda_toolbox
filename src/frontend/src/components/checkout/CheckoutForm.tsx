@@ -85,7 +85,8 @@ export default function CheckoutForm({ onSubmit, submitting }: CheckoutFormProps
       <div style={{ display: 'flex', gap: 20, alignItems: 'center', flexWrap: 'wrap' }}>
         <div style={{ flex: '1 1 320px', fontSize: 11.5, color: 'var(--color-text-muted)' }}>
           Settlements that changed are updated, new ones are added and ones missing from the MLoS are removed from the
-          checkout. You get an updated copy to download — the file you upload here is not changed.
+          checkout. You get a zip to download with the updated database and a CSV of the updated settlement table — the
+          file you upload here is not changed.
         </div>
         <button
           type="submit"

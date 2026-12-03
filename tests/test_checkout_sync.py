@@ -706,64 +706,8 @@ class TestSynchronize(unittest.TestCase):
         self.assertIsNone(sync.count_takeoff_points(pd.DataFrame({'x': [1]})))
 
 
-SUMMARY = {'updated': 4, 'added': 7, 'removed': 2, 'settlements_mlos': 105, 'settlements_checkout': 98,
-           'settlements_after': 103, 'takeoff_mlos': 12, 'takeoff_checkout': 11}
-
-
-class TestCheckoutRoute(unittest.TestCase):
-    """POST /campaign/checkout awaits the sync, serves the updated database under the checkout's own name, and
-    deletes the temporary copy once the response has been sent."""
-
-    def load_route(self, sync_result):
-        class Router:
-            def post(self, *a, **k):
-                return lambda f: f
-
-        class FileResponse:
-            def __init__(self, path, filename=None, media_type=None, background=None, headers=None):
-                self.path, self.filename, self.media_type, self.background = path, filename, media_type, background
-                self.headers = headers
-
-        async def read_dataset(upload, *a):
-            return pd.DataFrame({'eha_guid': [upload.filename]})
-
-        calls = {}
-
-        async def synchronize(settlements, checkout, takeoff):
-            calls.update(settlements=settlements, checkout=checkout, takeoff=takeoff)
-            return types.SimpleNamespace(path=sync_result, summary=SUMMARY)
-
-        route = load('apps/planfeld/checkout.py', {
-            'fastapi': stand_in('fastapi', APIRouter=Router, BackgroundTasks=object, UploadFile=object,
-                                File=lambda *a, **k: None, Form=lambda *a, **k: None),
-            'fastapi.responses': stand_in('fastapi.responses', FileResponse=FileResponse),
-            'geopandas': stand_in('geopandas', GeoDataFrame=pd.DataFrame),
-            'toolbox.access.read_mgr': stand_in('toolbox.access.read_mgr', read_dataset=read_dataset),
-            'toolbox.utils.tempfiles': stand_in('toolbox.utils.tempfiles', delete_after_response=lambda path: ('delete', path)),
-            'toolbox.mlos.planfeld.checkout_mgr.sync_db': stand_in(
-                'toolbox.mlos.planfeld.checkout_mgr.sync_db', Checkout=lambda f: types.SimpleNamespace(checkout_file=f),
-                synchronize_checkout_datasets=synchronize),
-        })
-        return route, calls
-
-    def test_serves_the_updated_database_named_after_the_checkout(self):
-        route, calls = self.load_route('/tmp/updated.sqlite')
-        mlos = types.SimpleNamespace(filename='mlos.csv')
-        checkout = types.SimpleNamespace(filename='ke_checkout.sqlite')
-        response = run(route.update_checkout(mlos, checkout, None))
-        self.assertEqual(response.path, '/tmp/updated.sqlite')
-        self.assertEqual(response.filename, 'ke_checkout.sqlite')
-        self.assertEqual(response.background, ('delete', '/tmp/updated.sqlite'))
-        import json
-        self.assertEqual(json.loads(response.headers['X-Checkout-Summary']), SUMMARY)
-        self.assertTrue(calls['takeoff'].empty)  # no takeoff file: an empty frame, not an error
-
-    def test_a_takeoff_file_is_read_and_passed_on(self):
-        route, calls = self.load_route('/tmp/updated.sqlite')
-        takeoff = types.SimpleNamespace(filename='takeoff.csv')
-        run(route.update_checkout(
-            types.SimpleNamespace(filename='m.csv'), types.SimpleNamespace(filename='c.sqlite'), takeoff))
-        self.assertEqual(calls['takeoff']['eha_guid'].tolist(), ['takeoff.csv'])
+# The route (POST /campaign/checkout) is tested in test_checkout_route: it returns a zip of the updated database
+# and a CSV of the updated settlement table.
 
 
 if __name__ == '__main__':

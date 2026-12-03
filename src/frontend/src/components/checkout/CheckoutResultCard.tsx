@@ -30,7 +30,10 @@ export default function CheckoutResultCard({ fileName, sizeBytes, downloadUrl, s
         <div style={{ flex: '1 1 260px' }}>
           <div style={{ fontSize: 14, fontWeight: 700 }}>Updated checkout is ready</div>
           <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 3 }}>
-            📄 {fileName} — {formatBytes(sizeBytes)}
+            📦 {fileName} — {formatBytes(sizeBytes)}
+          </div>
+          <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 3 }}>
+            Holds the updated database and a CSV of the updated settlement table.
           </div>
         </div>
         <a
@@ -46,7 +49,7 @@ export default function CheckoutResultCard({ fileName, sizeBytes, downloadUrl, s
             textDecoration: 'none',
           }}
         >
-          Download updated checkout
+          Download updated checkout (.zip)
         </a>
       </div>
 

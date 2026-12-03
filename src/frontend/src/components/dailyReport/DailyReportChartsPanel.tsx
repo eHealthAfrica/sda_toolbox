@@ -1,10 +1,8 @@
 import { useMemo, useState } from 'react'
 import type { DailyPostReport, DailyReportQualifier } from '../../types/dailyReport'
 import { reportQualifier } from '../../types/dailyReport'
-import { countReportsByState, uniqueStates } from '../../utils/dailyReportAggregate'
-import { CATEGORICAL_PALETTE } from '../../utils/colors'
+import { uniqueStates } from '../../utils/dailyReportAggregate'
 import DailyReportSummaryCards from './DailyReportSummaryCards'
-import DailyReportCountByStateChart from './DailyReportCountByStateChart'
 import DailyReportChartTable from './DailyReportChartTable'
 import DailyReportGallery from './DailyReportGallery'
 import TabbedPanel from '../common/TabbedPanel'
@@ -15,9 +13,9 @@ interface DailyReportChartsPanelProps {
 }
 
 /**
- * The full "given a list[PostReport], render it" body — summary cards, the
- * two click-to-filter "charts by state" bars, a TabbedPanel of paginated/
- * filterable chart tables, and a gallery gated behind a State selection.
+ * The full "given a list[PostReport], render it" body — summary cards, a
+ * TabbedPanel of paginated/filterable chart tables, and a gallery gated
+ * behind a State selection.
  * Extracted out of DailyReportPage.tsx so the exact same rendering can be
  * reused wherever else this app produces a DailyReport-shaped report list.
  *
@@ -42,13 +40,8 @@ export default function DailyReportChartsPanel({ reports }: DailyReportChartsPan
   const cumulativeSummaryCount = summaryReports.length - daySummaryCount
   const dayBreakdownCount = useMemo(() => breakdownReports.filter((r) => reportQualifier(r) === 'day').length, [breakdownReports])
   const cumulativeBreakdownCount = breakdownReports.length - dayBreakdownCount
-  const summaryCountByState = useMemo(() => countReportsByState(reports, 'state', null), [reports])
-  const breakdownCountByState = useMemo(() => countReportsByState(reports, 'lga', null), [reports])
   const stateOptions = useMemo(() => uniqueStates(reports), [reports])
 
-  function handleSelectState(state: string) {
-    setFilterState((prev) => (prev === state ? null : state))
-  }
   function handleRowSelect(state: string, qualifier: DailyReportQualifier) {
     setFilterState(state)
     setFilterQualifier(qualifier)
@@ -87,23 +80,6 @@ export default function DailyReportChartsPanel({ reports }: DailyReportChartsPan
         dayBreakdownCount={dayBreakdownCount}
         cumulativeBreakdownCount={cumulativeBreakdownCount}
       />
-
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 16, marginBottom: 24 }}>
-        <DailyReportCountByStateChart
-          data={summaryCountByState}
-          title="State Summary charts generated, by state"
-          color={CATEGORICAL_PALETTE[0]}
-          emptyMessage="No summary charts found in the response."
-          onSelectState={handleSelectState}
-        />
-        <DailyReportCountByStateChart
-          data={breakdownCountByState}
-          title="LGA Breakdown charts generated, by state"
-          color={CATEGORICAL_PALETTE[4]}
-          emptyMessage="No breakdown charts found in the response."
-          onSelectState={handleSelectState}
-        />
-      </div>
 
       <TabbedPanel tabs={tabs} activeKey={activeTab} onChange={(key) => setActiveTab(key as 'summary' | 'breakdown')} />
 

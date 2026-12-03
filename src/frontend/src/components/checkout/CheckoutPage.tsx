@@ -6,14 +6,15 @@ import { updatedCheckoutName } from '../../utils/checkout'
 import CheckoutForm from './CheckoutForm'
 import CheckoutResultCard from './CheckoutResultCard'
 
-// Campaign · Checkout Update (POST /campaign/checkout). The endpoint answers with the updated database itself,
-// so there is nothing to parse in the browser: the page keeps the returned blob, offers it as a download under
-// "<checkout name>_updated.<ext>", and shows the change counts when the backend sends them.
+// Campaign · Checkout Update (POST /campaign/checkout). The endpoint answers with a zip holding the updated database
+// and a CSV of the updated settlement table, so there is nothing to parse in the browser: the page keeps the returned
+// blob, offers it as a download under "<checkout name>_updated.zip", and shows the change counts when the backend
+// sends them.
 export default function CheckoutPage() {
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<CheckoutResponse | null>(null)
-  const [downloadName, setDownloadName] = useState('checkout_updated.sqlite')
+  const [downloadName, setDownloadName] = useState('checkout_updated.zip')
   const { startJob, completeJob, failJob } = useJobTracker()
 
   async function handleSubmit(input: CheckoutFormInput) {

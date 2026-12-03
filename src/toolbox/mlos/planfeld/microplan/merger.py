@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -10,15 +11,24 @@ from toolbox.configs import CONFIG
 from toolbox.models import State
 
 
+def page_key(page: Path) -> str:
+    """What a DIP and its catchment map share: 'Team 012 Ward ward, Dala LGA'. A file name may end with the state
+    ('... Dala LGA Kano State.pdf', as the DIP generator writes it) or not ('... Dala LGA.pdf'), and the DIP starts with
+    'DIP of ', so the two can be paired whichever way each was named."""
+    stem = re.sub(r'^DIP of ', '', page.stem)
+    match = re.match(r'^(.*? LGA)(?: .+ State)?$', stem)
+    return match.group(1) if match else stem
+
+
 def arrange_pages(set_1: list[Path], set_2: list[Path]) -> list[Path]:
     """Arrange Pages in Pairs of DIP and Catchment Map"""
-    id_strs = [id_str.name.replace("DIP of ", "") for id_str in set_1]
+    id_strs = [page_key(page) for page in set_1]
     arranged_pages = []
     for id_str in id_strs:
         try:
 
-            set_1_page = [page for page in set_1 if page.name.endswith(id_str)]
-            set_2_page = [page for page in set_2 if page.name.endswith(id_str)]
+            set_1_page = [page for page in set_1 if page_key(page) == id_str]
+            set_2_page = [page for page in set_2 if page_key(page) == id_str]
             if len(set_1_page )!= 1 or len(set_2_page )!=1:
                 continue
 
@@ -60,7 +70,7 @@ def merge_maps_to_dips(dip_folder: str, maps_folder: str, tmp_dir: str, lgas: st
         lga_names = lga_data['lganame'].unique().tolist()
 
     for lga in tqdm(lga_names, desc="Generating LGA DIP Mapbook"):
-        lga_pattern = f"{lga} LGA.pdf"
+        lga_pattern = f"{lga} LGA*.pdf"      # '... Dala LGA.pdf' or '... Dala LGA Kano State.pdf'
         lga_name = lga.replace('/', '-')
         lga_dips = list(dip_folder.rglob(f"*{lga_pattern}"))
         lga_maps = list(maps_folder.rglob(f"*{lga_pattern}"))

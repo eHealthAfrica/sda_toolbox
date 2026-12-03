@@ -20,9 +20,9 @@ router = APIRouter()
 
 
 @router.post('/compiler/lga_data', tags=['Compiler'])
-async def combine_lga_data(lga_file: UploadFile, file_extension: Optional[Extensions]=None, state: Optional[State]=None):
+async def combine_data(lga_file: UploadFile, file_extension: Optional[Extensions]=None, state: Optional[State]=None):
     """
-    Combine MLoS Validation Data from different LGAs into a single dataset and updates the MLoS
+    Combine MLoS Validation Data from different States/LGAs into a single dataset and updates the MLoS
 
     Parameters
     ----------
@@ -34,7 +34,7 @@ async def combine_lga_data(lga_file: UploadFile, file_extension: Optional[Extens
     -------
         UploadFile
     """
-    raise NotImplementedError('Tool is under review and development')
+
     upload_extension = lga_file.filename.split(".")[-1]
     acceptable_extensions = ['xls', 'xlsx', 'zip', 'csv']
     if upload_extension not in acceptable_extensions:

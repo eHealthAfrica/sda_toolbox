@@ -17,6 +17,7 @@ Set TOOLBOX_SRC_DIR to test a source tree other than ./src/toolbox.
 """
 import ast
 import asyncio
+import enum
 import importlib.util
 import io
 import os
@@ -64,7 +65,7 @@ class Router:
     def _register(self, *_a, **_k):
         return lambda function: function
 
-    post = patch = get = put = _register
+    post = patch = get = put = delete = _register
 
 
 class Streaming:
@@ -302,6 +303,50 @@ class TestMlosRoutes(Responsive):
         self.assertGreater(taken, SLOW * 0.8)
         self.assertEqual(len(result), len(FRAME))
 
+    def coordinate_review_route(self, checks, review=None):
+        seen = {}
+
+        async def afile_response(writer, suffix, media_type, name, headers=None):
+            seen['headers'] = headers
+            return ('file', suffix, media_type, name)
+
+        route = load_route(
+            'apps/mlos/coord_review.py',
+            **{'toolbox.access.read_mgr': dict(read_dataset=serving(FRAME)),
+               'toolbox.tools': dict(read_compiled_data=serving({'Round 1': FRAME}), generate_output_name=lambda *a: 'out.csv'),
+               'toolbox.tracks_manager.tr': dict(read_tracks=serving(FRAME)),
+               'toolbox.mlos.validation.review.spatial.coordinate_reviewer': dict(
+                   review_settlement_coordinates=review or serving(FRAME)),
+               'toolbox.dataops': dict(coord_review=checks),
+               'toolbox.utils.tempfiles': dict(afile_response=afile_response)})
+        return route, seen
+
+    def test_coordinate_review_checks_run_off_the_loop_and_reach_the_response(self):
+        calls = []
+        report = SimpleNamespace(headers=lambda: {'X-Data-Warning': 'source_no_matches: Round 1'})
+        checks = SimpleNamespace(
+            validate_input=lambda *a: (time.sleep(SLOW), calls.append(('validate', a[3])), report)[2],
+            check_output=lambda rep, result, rows_in, names: calls.append(('output', rows_in, names)))
+        route, seen = self.coordinate_review_route(checks)
+        self.check(lambda: route.settlements_coordinate_review(upload(), upload(), upload(), True))
+        self.assertEqual(calls, [('validate', True), ('output', len(FRAME), ['Round 1', 'osm'])])
+        self.assertEqual(seen['headers'], {'X-Data-Warning': 'source_no_matches: Round 1'})
+
+    def test_a_refused_coordinate_review_never_starts_the_review(self):
+        ran = []
+
+        def refuse(*a):
+            raise Exception('refused')
+
+        async def review(*a):
+            ran.append(1)
+            return FRAME
+
+        route, _ = self.coordinate_review_route(SimpleNamespace(validate_input=refuse), review=review)
+        with self.assertRaises(Exception):
+            asyncio.run(route.settlements_coordinate_review(upload(), upload(), upload(), False))
+        self.assertEqual(ran, [])
+
 
 # ----------------------------------------------------------------------------------- campaign routes
 
@@ -352,6 +397,36 @@ class TestCampaignRoutes(Responsive):
         result = self.check(lambda: route.generate_buffer_based_ta(upload(), 200))
         self.assertIsInstance(result, Streaming)
 
+    def test_target_area_data_warnings_reach_the_response(self):
+        report = SimpleNamespace(headers=lambda: {'X-Data-Warning': 'states_skipped: Kano'})
+        dataset = SimpleNamespace(voronoi=1, gridded_ta=2, states_run=[], skipped_states=[], report=report)
+        route = load_route(
+            'apps/campaign/target_area.py',
+            **{'toolbox.access': dict(read_mgr=SimpleNamespace(read_dataset=serving(FRAME))),
+               'toolbox.target_area.v1.generate': dict(generate_settlement_target_area=slow(dataset))})
+        result = self.check(lambda: route.generate_target_area(upload(), None, None))
+        self.assertEqual(result.kwargs['headers']['X-Data-Warning'], 'states_skipped: Kano')
+        self.assertIn('Content-Disposition', result.kwargs['headers'])      # the warning is added to the headers, not instead of them
+
+    def test_buffer_target_area_checks_run_off_the_loop_and_reach_the_response(self):
+        calls = []
+        report = SimpleNamespace(headers=lambda: {'X-Data-Warning': 'unusable_coordinates: 4'})
+        checks = SimpleNamespace(
+            validate_buffer_input=lambda data: (time.sleep(SLOW), calls.append('validate'), report)[2],
+            usable_rows=lambda data: len(data),
+            check_buffer_output=lambda *a, **k: calls.append('output'))
+        library = load_route('target_area/buffer_target_area.py')
+        library._generate_buffer_target_area = lambda *a: ('voronoi', 'grids')
+        route = load_route(
+            'apps/campaign/target_area.py',
+            **{'toolbox.access': dict(read_mgr=SimpleNamespace(read_dataset=serving(FRAME))),
+               'toolbox.access.export_mgr': dict(add_to_archive=lambda *a, **k: None),
+               'toolbox.dataops': dict(target_area=checks),
+               'toolbox.target_area.buffer_target_area': dict(generate_buffer_target_area=library.generate_buffer_target_area)})
+        result = self.check(lambda: route.generate_buffer_based_ta(upload(), 200))
+        self.assertEqual(calls, ['validate', 'output'])
+        self.assertEqual(result.kwargs['headers']['X-Data-Warning'], 'unusable_coordinates: 4')
+
 
 # ----------------------------------------------------------------------------------- compiler routes
 
@@ -382,9 +457,55 @@ class TestCompilerRoutes(Responsive):
         result = self.check(lambda: route.disaggregate_mlos(upload('mlos.csv'), 'LGA'))
         self.assertEqual(result[1], '.xlsx')
 
+    def disaggregate_route(self, checks, attributes=None):
+        seen = {}
+
+        async def afile_response(writer, suffix, media_type, name, headers=None):
+            seen['headers'] = headers
+            return ('file', suffix, media_type, name)
+
+        mlos = pd.DataFrame({'State': ['K', 'K'], 'LGA': ['a', 'b'], 'Ward': ['w1', 'w2'], 'x': [1, 2]})
+        route = load_route(
+            'apps/aggregators/splitter.py',
+            **{'toolbox.access.read_mgr': dict(read_dataset=serving(mlos)),
+               'toolbox.mlos': dict(get_admin_col=lambda df, col: {'state': 'State', 'lga': 'LGA', 'ward': 'Ward'}[col],
+                                    detect_unique_admin_field=lambda df: 'x',
+                                    MLoSAttributes=attributes or (lambda: slow(SimpleNamespace(preset_attributes={})))),
+               'toolbox.dataops': dict(disaggregate=checks),
+               'toolbox.utils.tempfiles': dict(afile_response=afile_response)})
+        return route, seen
+
+    def test_disaggregate_checks_run_off_the_loop_and_reach_the_response(self):
+        calls = []
+        report = SimpleNamespace(headers=lambda: {'X-Data-Warning': 'rows_left_out: 3'})
+        checks = SimpleNamespace(
+            validate_input=lambda data, level: (time.sleep(SLOW), calls.append(('validate', level)), report)[2],
+            check_groups=lambda rep, sizes, rows, level: calls.append(('groups', list(sizes), rows, level)),
+            sheet_name=lambda code: code)
+        route, seen = self.disaggregate_route(checks)
+        self.check(lambda: route.disaggregate_mlos(upload('mlos.csv'), 'LGA'))
+        self.assertEqual(calls, [('validate', 'lga'), ('groups', [1, 1], 2, 'lga')])
+        self.assertEqual(seen['headers'], {'X-Data-Warning': 'rows_left_out: 3'})
+
+    def test_a_refused_disaggregation_never_builds_the_groups(self):
+        built = []
+
+        def refuse(data, level):
+            raise Exception('refused')
+
+        route, _ = self.disaggregate_route(
+            SimpleNamespace(validate_input=refuse),
+            attributes=lambda: built.append(1) or SimpleNamespace(preset_attributes={}))
+        with self.assertRaises(Exception):
+            asyncio.run(route.disaggregate_mlos(upload('mlos.csv'), 'Ward'))
+        self.assertEqual(built, [])
+
     def test_combine_tracks_packaging(self):
         class Tracks:
             empty = False
+
+            def __len__(self):
+                return 3
 
             def to_file(self, buffer, **kwargs):
                 time.sleep(SLOW)
@@ -398,12 +519,66 @@ class TestCompilerRoutes(Responsive):
         self.assertIsInstance(result, Streaming)
         self.assertEqual(result.content.read(), b'gpkg')
 
+    def test_combine_tracks_checks_run_off_the_loop_and_reach_the_response(self):
+        calls = []
+
+        class Tracks:
+            empty = False
+
+            def __len__(self):
+                return 3
+
+            def to_file(self, buffer, **kwargs):
+                time.sleep(SLOW)
+                buffer.write(b'gpkg')
+
+        report = SimpleNamespace(headers=lambda: {'X-Data-Warning': 'most_tracks_removed: 70%'})
+        checks = SimpleNamespace(
+            validate_input=lambda tracks, states, apply_filter: (
+                time.sleep(SLOW), calls.append(('validate', states, apply_filter)), report)[2],
+            check_output=lambda rep, counts, states: calls.append(('output', counts, states)))
+        route = load_route(
+            'apps/aggregators/tracks.py',
+            **{'toolbox.dataops': dict(tracks=checks),
+               'toolbox.tracks_manager.tr': dict(read_tracks=serving(Tracks()))})
+        result = self.check(lambda: route.combine_tracks(
+            upload('tracks.zip'), SimpleNamespace(value='csv'), None, None, False))
+        self.assertEqual(calls, [('validate', None, False), ('output', {'read': 3, 'clipped': 3}, None)])
+        self.assertEqual(result.kwargs['headers']['X-Data-Warning'], 'most_tracks_removed: 70%')
+        self.assertIn('Content-Disposition', result.kwargs['headers'])       # the warning is added to the headers, not instead of them
+
+    def test_a_refused_tracks_file_is_never_packaged(self):
+        packaged = []
+
+        class Tracks:
+            empty = False
+
+            def __len__(self):
+                return 0
+
+            def to_file(self, buffer, **kwargs):
+                packaged.append(1)
+
+        def refuse(tracks, states, apply_filter):
+            raise Exception('refused')
+
+        route = load_route(
+            'apps/aggregators/tracks.py',
+            **{'toolbox.dataops': dict(tracks=SimpleNamespace(validate_input=refuse)),
+               'toolbox.tracks_manager.tr': dict(read_tracks=serving(Tracks()))})
+        with self.assertRaises(Exception):
+            asyncio.run(route.combine_tracks(upload('tracks.zip'), SimpleNamespace(value='csv'), None, None, True))
+        self.assertEqual(packaged, [])
+
     def test_combine_tracks_with_no_tracks_in_the_states_is_an_error_not_a_response(self):
         class NoRecords(Exception):
             pass
 
         class Tracks:
             empty = True
+
+            def __len__(self):
+                return 5
 
         route = load_route(
             'apps/aggregators/tracks.py',
@@ -419,13 +594,116 @@ class TestCompilerRoutes(Responsive):
 # ------------------------------------------------------------------------------------ microplan routes
 
 class TestMicroplanRoutes(Responsive):
-    def test_dip(self):
-        route = load_route(
+    def dip_route(self, validate, expanded=None, seen=None, standardize_validate=None, standardized=None):
+        async def afile_response(writer, suffix, media_type, name, headers=None):
+            if seen is not None:
+                seen['headers'] = headers
+            return ('file', suffix, media_type, name)
+
+        def populate(data, day_col):
+            if expanded is not None:
+                expanded.append((data, day_col))
+            time.sleep(SLOW)
+            return FRAME
+
+        def standardize(data, day_col, team_col, split_teams):
+            if standardized is not None:
+                standardized.append((data, day_col, team_col, split_teams))
+            time.sleep(SLOW)
+            return SimpleNamespace(data=FRAME, review=FRAME)
+
+        def validate_standardize(data, day_col, team_col, split_teams):
+            return (standardize_validate or (lambda *_a: SimpleNamespace(headers=lambda: {})))(
+                data, day_col, team_col, split_teams)
+
+        return load_route(
             'apps/planfeld/dip.py',
             **{'toolbox.access.read_mgr': dict(read_dataset=serving(FRAME)),
-               'toolbox.mlos.planfeld': dict(populate_daily_implementation_plan=slow(FRAME))})
-        result = self.check(lambda: route.extract_daily_plan(upload()))
+               'toolbox.dataops': dict(microplan=SimpleNamespace(validate_input=validate),
+                                       dip_standardize=SimpleNamespace(validate_input=validate_standardize)),
+               'toolbox.utils.tempfiles': dict(afile_response=afile_response),
+               'toolbox.mlos.planfeld': dict(populate_daily_implementation_plan=populate, standardize_dip=standardize)})
+
+    def test_dip(self):
+        seen = {}
+        report = SimpleNamespace(headers=lambda: {'X-Data-Warning': 'days_without_numbers_some: 2 rows'})
+        route = self.dip_route(lambda data, day_col: report, seen=seen)
+        result = self.check(lambda: route.extract_daily_plan(upload(), 'Days'))
         self.assertEqual(result[:3], CSV)
+        self.assertEqual(seen['headers'], {'X-Data-Warning': 'days_without_numbers_some: 2 rows'})
+
+    def test_a_refused_plan_is_never_expanded(self):
+        expanded = []
+
+        def refuse(data, day_col):
+            raise Exception('refused')
+
+        route = self.dip_route(refuse, expanded)
+        with self.assertRaises(Exception):
+            asyncio.run(route.extract_daily_plan(upload(), 'Days'))
+        self.assertEqual(expanded, [])
+
+    def test_the_check_sees_the_file_that_was_read_and_the_column_chosen(self):
+        seen = []
+
+        def validate(data, day_col):
+            seen.append((data, day_col))
+            return SimpleNamespace(headers=lambda: {})
+
+        route = self.dip_route(validate)
+        self.check(lambda: route.extract_daily_plan(upload(), 'Activity days'))
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(list(seen[0][0].columns), list(FRAME.columns))
+        self.assertEqual(seen[0][1], 'Activity days')
+
+    def test_the_column_chosen_is_the_one_the_plan_is_expanded_from(self):
+        expanded = []
+        route = self.dip_route(lambda data, day_col: SimpleNamespace(headers=lambda: {}), expanded)
+        self.check(lambda: route.extract_daily_plan(upload(), 'Activity days'))
+        self.assertEqual([day_col for _data, day_col in expanded], ['Activity days'])
+
+    def test_standardize(self):
+        seen = {}
+        report = SimpleNamespace(headers=lambda: {'X-Data-Warning': 'rows_dropped: 2 rows'})
+        route = self.dip_route(lambda data, day_col: None, seen=seen, standardize_validate=lambda *_a: report)
+        result = self.check(lambda: route.standardize_daily_plan(upload(), 'Days', 'Team', True))
+        self.assertEqual(result[1], '.xlsx')
+        self.assertEqual(seen['headers'], {'X-Data-Warning': 'rows_dropped: 2 rows'})
+
+    def test_a_refused_dip_is_never_standardized(self):
+        standardized = []
+
+        def refuse(*_a):
+            raise Exception('refused')
+
+        route = self.dip_route(lambda data, day_col: None, standardized=standardized, standardize_validate=refuse)
+        with self.assertRaises(Exception):
+            asyncio.run(route.standardize_daily_plan(upload(), 'Days', 'Team', True))
+        self.assertEqual(standardized, [])
+
+    def test_the_columns_and_the_split_chosen_reach_the_check_and_the_tool(self):
+        checked, standardized = [], []
+
+        def validate(data, day_col, team_col, split_teams):
+            checked.append((day_col, team_col, split_teams))
+            return SimpleNamespace(headers=lambda: {})
+
+        route = self.dip_route(lambda data, day_col: None, standardized=standardized, standardize_validate=validate)
+        self.check(lambda: route.standardize_daily_plan(upload(), 'Activity day', 'Crew', False))
+        self.assertEqual(checked, [('Activity day', 'Crew', False)])
+        self.assertEqual([(d, t, s) for _data, d, t, s in standardized], [('Activity day', 'Crew', False)])
+        self.assertEqual(list(standardized[0][0].columns), list(FRAME.columns))
+
+    def test_a_column_left_blank_is_looked_up_by_the_tool(self):
+        checked = []
+
+        def validate(data, day_col, team_col, split_teams):
+            checked.append((day_col, team_col))
+            return SimpleNamespace(headers=lambda: {})
+
+        route = self.dip_route(lambda data, day_col: None, standardize_validate=validate)
+        self.check(lambda: route.standardize_daily_plan(upload(), '  ', None, True))
+        self.assertEqual(checked, [(None, None)])
 
     def test_dmp(self):
         route = load_route('apps/planfeld/dmp.py')
@@ -481,20 +759,44 @@ class TestReportRoutes(Responsive):
                'toolbox.reporting.create_reports': dict(generate_post_implementation_report=slow(['chart']))})
         self.check(lambda: route.generate_post_implementation_reports(upload(), 'Visitation'), expect=['chart'])
 
-    def test_daily_report(self):
+    def daily_report_route(self, checks, built=None):
         class DailyReport:
             def __init__(self, *args):
-                pass
+                if built is not None:
+                    built.append(args)
 
             def generate_report(self):
                 time.sleep(SLOW)
                 return ['chart']
 
-        route = load_route(
+        return load_route(
             'apps/tracking/reporter/campaign_day_reporting.py',
             **{'toolbox.access.read_mgr': dict(read_dataset=serving(FRAME)),
+               'toolbox.dataops': dict(daily_report=checks),
                'toolbox.reporting': dict(DailyReport=DailyReport)})
-        self.check(lambda: route.generate_campaign_daily_report(upload(), 'day', 'coverage'), expect=['chart'])
+
+    def test_daily_report(self):
+        calls = []
+        report = SimpleNamespace(headers=lambda: {'X-Data-Warning': 'blank_lga: 2 settlements'})
+        checks = SimpleNamespace(
+            validate_input=lambda data, day, coverage: (time.sleep(SLOW), calls.append(('validate', day, coverage)), report)[2],
+            check_output=lambda rep, reports: calls.append(('output', reports)))
+        route = self.daily_report_route(checks)
+        response = SimpleNamespace(headers={})
+        self.check(lambda: route.generate_campaign_daily_report(upload(), 'day', 'coverage', response), expect=['chart'])
+        self.assertEqual(calls, [('validate', 'day', 'coverage'), ('output', ['chart'])])
+        self.assertEqual(response.headers, {'X-Data-Warning': 'blank_lga: 2 settlements'})
+
+    def test_a_refused_settlement_list_never_starts_the_charts(self):
+        built = []
+
+        def refuse(data, day, coverage):
+            raise Exception('refused')
+
+        route = self.daily_report_route(SimpleNamespace(validate_input=refuse), built)
+        with self.assertRaises(Exception):
+            asyncio.run(route.generate_campaign_daily_report(upload(), 'day', 'coverage', SimpleNamespace(headers={})))
+        self.assertEqual(built, [])
 
     def test_timespent(self):
         route = load_route(
@@ -506,34 +808,117 @@ class TestReportRoutes(Responsive):
 
 
 class TestUuidRoutes(Responsive):
+    """The UUID checker: every database/cache lookup runs off the event loop, and the answer carries a reason."""
+
     def setUp(self):
         super().setUp()
-        self.queries = []
+        self.queries, self.in_mlos, self.reserved = [], set(), set()
+
+        class Availability(enum.Enum):
+            AVAILABLE = 'Available'
+            NOT_AVAILABLE = 'Not Available'
+
+        class Reasons(enum.Enum):
+            IN_MLOS = 'In MLOS'
+            RESERVED = 'Reserved'
+
+        class UUIDResponse(SimpleNamespace):
+            def __init__(inner, uuid, is_available, reason=None):
+                super().__init__(uuid=uuid, is_available=is_available, reason=reason)
+
+        class UUIDResponses(SimpleNamespace):
+            def __init__(inner, response):
+                super().__init__(response=response)
+
+        class GeneratedUUIDs(SimpleNamespace):
+            def __init__(inner, uuids, regenerated=0):
+                super().__init__(uuids=uuids, regenerated=regenerated)
 
         class ReadDBData:
             def __init__(inner, *_a):
                 pass
 
             def record_exists(inner, where):
-                time.sleep(SLOW / 3)
-                self.queries.append(where)
-                return True
+                time.sleep(SLOW * 0.85)
+                guid = where['eha_guid'][0]
+                self.queries.append(guid)
+                return guid in self.in_mlos
 
-        self.route = load_route('apps/db_access/uuid_checker.py', **{'toolbox.access': dict(ReadDBData=ReadDBData)})
+        def search_one(guid):
+            time.sleep(SLOW * 0.85)
+            return guid in self.reserved
 
-    def test_batch_check_runs_every_query_off_the_loop(self):
+        def search_many(guids):
+            time.sleep(SLOW * 0.85)
+            return {guid for guid in guids if guid in self.reserved}
+
+        self.cleared = []
+        self.models = SimpleNamespace(Availability=Availability, Reasons=Reasons)
+        self.route = load_route('apps/db_access/uuid_checker.py', **{
+            'toolbox.access': dict(ReadDBData=ReadDBData),
+            'toolbox.tools': dict(uuid_cache=lambda function: function, search_uuid_cache=search_one,
+                                  search_uuid_cache_many=search_many,
+                                  clear_uuid_cache=lambda: (time.sleep(SLOW), self.cleared.append(1), 4)[2]),
+            'toolbox.models.db': dict(Availability=Availability, Reasons=Reasons, UUIDResponse=UUIDResponse,
+                                      UUIDResponses=UUIDResponses, GeneratedUUIDs=GeneratedUUIDs),
+        })
+
+    def test_batch_check_runs_every_lookup_off_the_loop(self):
         ids = [uuid.uuid4() for _ in range(3)]
+        self.in_mlos = {str(ids[0])}
+        self.reserved = {str(ids[1])}
         result = self.check(lambda: self.route.batch_check_uuid_exist(ids))
         self.assertEqual([r.uuid for r in result.response], ids)
         self.assertEqual(len(self.queries), 3)
-        self.assertTrue(all(r.exists is self.route.Exists.EXISTS for r in result.response))
+        A, R = self.models.Availability, self.models.Reasons
+        self.assertEqual([(r.is_available, r.reason) for r in result.response],
+                         [(A.NOT_AVAILABLE, R.IN_MLOS), (A.NOT_AVAILABLE, R.RESERVED), (A.AVAILABLE, None)])
 
-    def test_single_check(self):
-        self.route.ReadDBData = lambda *a: SimpleNamespace(
-            record_exists=lambda where: (time.sleep(SLOW), False)[1])
+    def test_batch_keeps_order_and_duplicates(self):
+        a, b = uuid.uuid4(), uuid.uuid4()
+        result = self.check(lambda: self.route.batch_check_uuid_exist([a, b, a]))
+        self.assertEqual([r.uuid for r in result.response], [a, b, a])
+        self.assertEqual(len(self.queries), 2, 'a repeated UUID is only looked up once')
+
+    def test_generate_returns_the_number_asked_for(self):
+        result = self.check(lambda: self.route.generate_uuids(5))
+        self.assertEqual(len(result.uuids), 5)
+        self.assertEqual(len(set(result.uuids)), 5)
+        self.assertEqual(result.regenerated, 0)
+
+    def test_generate_replaces_taken_uuids(self):
+        taken_mlos, taken_reserved = uuid.uuid4(), uuid.uuid4()
+        fresh = [uuid.uuid4() for _ in range(3)]
+        self.in_mlos, self.reserved = {str(taken_mlos)}, {str(taken_reserved)}
+        candidates = iter([taken_mlos, fresh[0], taken_reserved, fresh[1], fresh[2]])
+        self.route.uuid4 = lambda: next(candidates)
+        result = self.check(lambda: self.route.generate_uuids(3))
+        self.assertEqual(sorted(map(str, result.uuids)), sorted(map(str, fresh)))
+        self.assertEqual(result.regenerated, 2)
+
+    def test_single_check_available(self):
         identifier = uuid.uuid4()
         result = self.check(lambda: self.route.uuid_exist(identifier))
-        self.assertIs(result.exists, self.route.Exists.NO)
+        self.assertIs(result.is_available, self.models.Availability.AVAILABLE)
+        self.assertIsNone(result.reason)
+
+    def test_single_check_in_mlos_beats_reserved(self):
+        identifier = uuid.uuid4()
+        self.in_mlos = self.reserved = {str(identifier)}
+        result = self.check(lambda: self.route.uuid_exist(identifier))
+        self.assertIs(result.is_available, self.models.Availability.NOT_AVAILABLE)
+        self.assertIs(result.reason, self.models.Reasons.IN_MLOS)
+
+    def test_single_check_reserved(self):
+        identifier = uuid.uuid4()
+        self.reserved = {str(identifier)}
+        result = self.check(lambda: self.route.uuid_exist(identifier))
+        self.assertIs(result.is_available, self.models.Availability.NOT_AVAILABLE)
+        self.assertIs(result.reason, self.models.Reasons.RESERVED)
+
+    def test_wipe_runs_off_the_loop_and_reports_the_count(self):
+        result = self.check(lambda: self.route.wipe_uuid_cache(), expect={'cleared': 4})
+        self.assertEqual(self.cleared, [1])
 
 
 # --------------------------------------------------------------------------------------------- guard
@@ -554,7 +939,7 @@ ON_THE_LOOP_FORBIDDEN = {
     'apps/mlos/qc_mlos.py': {'standardize_mlos_records', 'construct_new_unique', 'detect_unique_admin_field'},
     'apps/mlos/standardizer.py': {'standardize_mlos_records'},
     'apps/mlos/update_validation.py': {'load_workbook', 'common_transformations', 'update_mlos', 'concat'},
-    'apps/planfeld/dip.py': {'populate_daily_implementation_plan'},
+    'apps/planfeld/dip.py': {'populate_daily_implementation_plan', 'standardize_dip'},
     'apps/planfeld/dmp.py': {'extract_and_retrieve_datasets'},
     'apps/planfeld/dip_template.py': {'merge_maps_to_dips', 'extract_and_find_file', 'generate_team_dips',
                                       'validate_daily_implementation_plan', 'ExcelWriter'},

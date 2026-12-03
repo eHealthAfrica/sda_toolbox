@@ -1,5 +1,6 @@
 // POST /campaign/checkout (toolbox/apps/planfeld/checkout.py): update a versioned SpatiaLite checkout with a
-// new MLoS. The request carries three files; the response body is the updated checkout database.
+// new MLoS. The request carries three files; the response body is a zip with the updated checkout database and
+// a CSV of the updated settlement table.
 
 export interface CheckoutFormInput {
   /** The new MLoS (settlement list) to bring the checkout up to date with. */
@@ -32,7 +33,7 @@ export interface CheckoutSummary {
 }
 
 export interface CheckoutResponse {
-  /** The updated checkout database. */
+  /** The zip: the updated checkout database and the updated settlement table as CSV. */
   blob: Blob
   /** Null when the backend did not send the summary header. */
   summary: CheckoutSummary | null

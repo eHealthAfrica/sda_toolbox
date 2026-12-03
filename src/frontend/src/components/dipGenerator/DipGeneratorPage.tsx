@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { submitDipGenerator } from '../../api/client'
 import {
   buildAnalysis,
@@ -7,9 +7,14 @@ import {
   extractGeneratorZipEntries,
   makeBatchId,
   parseFileRows,
+  pdfState,
   splitDipFileByLga,
+  stateFolderName,
 } from '../../utils/dipGeneratorParse'
-import type { DipBatch, DipGeneratorAnalysis, IngestNote } from '../../types/dipGenerator'
+import type { TeamPdfEntry } from '../../utils/dipGeneratorParse'
+import { EMPTY_TEAM_FILTER, scopeTeams } from '../../utils/dipGeneratorFilter'
+import type { TeamFilter } from '../../utils/dipGeneratorFilter'
+import type { DipBatch, DipGeneratorAnalysis, DipRunOptions, IngestNote, ZipLayout } from '../../types/dipGenerator'
 import type { AppView } from '../layout/AppShell'
 import { useJobTracker } from '../../state/jobTracker'
 import DipGeneratorForm from './DipGeneratorForm'
@@ -34,6 +39,14 @@ interface DipGeneratorPageProps {
 // incremental work rather than a burst of concurrent requests hitting the
 // backend at once.
 //
+// One upload can hold several states. The run goes state by state (a batch
+// never holds LGAs of two states; states unticked in the run settings are
+// skipped), every generated PDF is tagged with its state, and one TeamFilter
+// (state → LGA → ward, team type, search) drives the title cards, the
+// drill-down chart, the preview and the table together. The zip keeps a
+// folder per state unless the flat layout was chosen, and a state can be
+// downloaded on its own.
+//
 // validate_dip=True note (code-traced, not live-reproduced — the sandbox
 // used to verify this couldn't run the real toolbox package): when
 // validate_daily_implementation_plan(..., referred=True) is called from
@@ -55,26 +68,22 @@ export default function DipGeneratorPage({ onNavigate }: DipGeneratorPageProps) 
   const [analysis, setAnalysis] = useState<DipGeneratorAnalysis | null>(null)
   const [validateDipUsed, setValidateDipUsed] = useState(false)
   const [selectedPreview, setSelectedPreview] = useState<string | null>(null)
-  const [lgaFilter, setLgaFilter] = useState('')
+  const [filter, setFilter] = useState<TeamFilter>(EMPTY_TEAM_FILTER)
+  const [layout, setLayout] = useState<ZipLayout>('state')
 
   const cancelRef = useRef(false)
-  const accumulatedTeamPdfs = useRef<{ name: string; bytes: Uint8Array }[]>([])
+  const accumulatedTeamPdfs = useRef<TeamPdfEntry[]>([])
   const accumulatedCsvRows = useRef<Record<string, unknown>[]>([])
   const { startJob, completeJob, failJob } = useJobTracker()
 
-  async function handleSubmit(
-    dipFile: File,
-    validateDip: boolean,
-    teamAllocationFile: File | null,
-    batchSize: number,
-    teamColumn: string | null,
-    dayColumn: string | null,
-  ) {
+  async function handleSubmit(options: DipRunOptions) {
+    const { dipFile, validateDip, teamAllocationFile, batchSize, teamColumn, dayColumn, states, layout: chosenLayout } = options
     setSubmitting(true)
     setError(null)
     setAnalysis(null)
     setSelectedPreview(null)
-    setLgaFilter('')
+    setFilter(EMPTY_TEAM_FILTER)
+    setLayout(chosenLayout)
     setValidateDipUsed(validateDip)
     cancelRef.current = false
     accumulatedTeamPdfs.current = []
@@ -92,11 +101,12 @@ export default function DipGeneratorPage({ onNavigate }: DipGeneratorPageProps) 
       // letting buildIngestNote/buildAnalysis silently re-guess) keeps the
       // ingest note and the per-batch analysis below in agreement with
       // whatever the form actually showed the user before they hit Generate.
-      setIngestNote(buildIngestNote(parsed, teamColumn, dayColumn))
+      setIngestNote(buildIngestNote(parsed, teamColumn, dayColumn, states))
 
-      const { batches: splitBatches } = splitDipFileByLga(parsed, batchSize)
+      const { batches: splitBatches } = splitDipFileByLga(parsed, batchSize, states)
       const initialBatches: DipBatch[] = splitBatches.map((b, i) => ({
         id: makeBatchId(i),
+        state: b.state,
         lgas: b.lgas,
         rowCount: b.rowCount,
         status: 'pending',
@@ -113,7 +123,8 @@ export default function DipGeneratorPage({ onNavigate }: DipGeneratorPageProps) 
         try {
           const blob = await submitDipGenerator(splitBatches[i].file, validateDip, teamAllocationFile)
           const { teamPdfs, csvRows } = await extractGeneratorZipEntries(blob)
-          accumulatedTeamPdfs.current.push(...teamPdfs)
+          // Every PDF of a batch belongs to the batch's state (a batch never crosses one).
+          accumulatedTeamPdfs.current.push(...teamPdfs.map((pdf) => ({ ...pdf, state: splitBatches[i].state })))
           accumulatedCsvRows.current.push(...csvRows)
 
           setBatches((prev) =>
@@ -129,7 +140,10 @@ export default function DipGeneratorPage({ onNavigate }: DipGeneratorPageProps) 
         }
       }
 
-      if (accumulatedTeamPdfs.current.length === 0) {
+      if (splitBatches.length === 0) {
+        setError('There is nothing to generate — the file has no rows for the states chosen.')
+        failJob(jobId)
+      } else if (accumulatedTeamPdfs.current.length === 0) {
         setError('No team DIPs came back — check the uploaded file and try again.')
         failJob(jobId)
       } else {
@@ -147,18 +161,36 @@ export default function DipGeneratorPage({ onNavigate }: DipGeneratorPageProps) 
     cancelRef.current = true
   }
 
-  async function handleDownload() {
-    if (accumulatedTeamPdfs.current.length === 0) return
-    const blob = await buildFinalZip(accumulatedTeamPdfs.current, accumulatedCsvRows.current)
+  async function saveZip(blob: Blob, filename: string) {
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = 'DIP Output.zip'
+    link.download = filename
     document.body.appendChild(link)
     link.click()
     document.body.removeChild(link)
     URL.revokeObjectURL(url)
   }
+
+  // Every completed batch, laid out as chosen in the run settings (a folder per state, or flat).
+  async function handleDownload() {
+    if (accumulatedTeamPdfs.current.length === 0) return
+    await saveZip(await buildFinalZip(accumulatedTeamPdfs.current, accumulatedCsvRows.current, { layout }), 'DIP Output.zip')
+  }
+
+  // Just one state: its PDFs and its rows of the data sheet.
+  async function handleDownloadState(state: string) {
+    const pdfs = accumulatedTeamPdfs.current.filter((p) => pdfState(p) === state)
+    if (pdfs.length === 0) return
+    await saveZip(
+      await buildFinalZip(accumulatedTeamPdfs.current, accumulatedCsvRows.current, { layout, state }),
+      `DIP Output - ${stateFolderName(state)}.zip`,
+    )
+  }
+
+  // The teams every result element shows: the page's one filter applied to the whole run.
+  const scoped = useMemo(() => (analysis ? scopeTeams(analysis.teamDips, filter) : []), [analysis, filter])
+  const hasStates = !!analysis && analysis.stateCount > 0
 
   const running = submitting
   const doneBatches = batches.filter((b) => b.status === 'done').length
@@ -188,7 +220,8 @@ export default function DipGeneratorPage({ onNavigate }: DipGeneratorPageProps) 
         running={running}
         onCancel={handleCancel}
         onDownloadPartial={handleDownload}
-        canDownloadPartial={!running && doneBatches > 0 && doneBatches < batches.length}
+        canDownloadPartial={!running && doneBatches > 0}
+        complete={doneBatches === batches.length}
       />
 
       {!running && validateDipUsed && batches.length > 0 && doneBatches === 0 && (
@@ -235,16 +268,19 @@ export default function DipGeneratorPage({ onNavigate }: DipGeneratorPageProps) 
 
       {analysis && analysis.totalTeams > 0 && (
         <>
-          <DipGeneratorTitleCards analysis={analysis} />
-          <DipGeneratorLgaChart analysis={analysis} activeLga={lgaFilter || null} onSelect={(lga) => setLgaFilter((f) => (f === lga ? '' : lga))} />
-          <TeamDipPreview teamDips={analysis.teamDips} selectedFilename={selectedPreview} onSelect={setSelectedPreview} />
+          <DipGeneratorTitleCards teams={scoped} />
+          <DipGeneratorLgaChart teams={analysis.teamDips} filter={filter} onFilterChange={setFilter} hasStates={hasStates} />
+          <TeamDipPreview teamDips={scoped} selectedKey={selectedPreview} onSelect={setSelectedPreview} hasStates={hasStates} />
           <TeamDipTable
-            analysis={analysis}
+            teams={analysis.teamDips}
+            scoped={scoped}
             onPreview={setSelectedPreview}
             onDownload={handleDownload}
-            selectedFilename={selectedPreview}
-            lgaFilter={lgaFilter}
-            onLgaFilterChange={setLgaFilter}
+            onDownloadState={handleDownloadState}
+            selectedKey={selectedPreview}
+            filter={filter}
+            onFilterChange={setFilter}
+            hasStates={hasStates}
           />
         </>
       )}

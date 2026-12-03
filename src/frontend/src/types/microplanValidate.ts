@@ -83,6 +83,10 @@ export interface LgaShortfall {
 }
 
 export interface ValidateDipAnalysis {
+  // Whether a team allocation file was uploaded. It is optional: without one nothing can be checked against the
+  // allocation, so the page leaves out the Ward Review, the Team Code Validation column and the cards that depend on it.
+  allocationProvided: boolean
+
   dipRows: DipReviewRow[]
   wardReviews: WardReviewRow[]
   teamReviews: TeamReviewRow[]

@@ -27,7 +27,7 @@ def settlement_voronoi_visitation(tracks: gpd.GeoDataFrame, states: list[str]) -
     ta_data = ReadDBData(datasets['settlement_extent'], True).read_data({'state_name': states})
     ta_col: str | None = 'eha_guid'#detect_unique_admin_field(ta_data)
     if not ta_col:
-        ta_col: str = 'uniquecode'
+        ta_col: str = 'eha_guid'
         ta_data = construct_new_unique(ta_data, ta_col)
 
     tracks_count_summary = count_tracks_within_settlement_extent(ta_data, tracks, ta_col)

@@ -3,23 +3,23 @@ import type { FormEvent } from 'react'
 import FileDropzone from '../common/FileDropzone'
 
 interface ValidateDipFormProps {
-  onSubmit: (settlementsFile: File, teamAllocationFile: File) => void
+  onSubmit: (settlementsFile: File, teamAllocationFile: File | null) => void
   submitting: boolean
 }
 
-// Upload form for POST /dip/validator — two files: the compiled DIP
-// (settlements_file) and the ward Team Allocation file (team_allocation_file).
+// Upload form for POST /dip/validator — the compiled DIP (settlements_file, required) and the ward Team Allocation
+// file (team_allocation_file, optional: without it the DIP is reviewed on its own, with no checks against the allocation).
 export default function ValidateDipForm({ onSubmit, submitting }: ValidateDipFormProps) {
   const [settlementsFile, setSettlementsFile] = useState<File | null>(null)
   const [teamAllocationFile, setTeamAllocationFile] = useState<File | null>(null)
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault()
-    if (!settlementsFile || !teamAllocationFile) return
+    if (!settlementsFile) return
     onSubmit(settlementsFile, teamAllocationFile)
   }
 
-  const canSubmit = !!settlementsFile && !!teamAllocationFile && !submitting
+  const canSubmit = !!settlementsFile && !submitting
 
   return (
     <form
@@ -35,7 +35,8 @@ export default function ValidateDipForm({ onSubmit, submitting }: ValidateDipFor
     >
       <h2 style={{ fontSize: 13, margin: '0 0 3px' }}>Run settings</h2>
       <div style={{ fontSize: 11.5, color: 'var(--color-text-muted)', marginBottom: 12 }}>
-        Upload the compiled DIP and the ward Team Allocation file — the same two files this route already accepts.
+        Upload the compiled DIP. The ward Team Allocation file is optional: add it to also check team counts and team codes
+        against the allocation; without it only each team's activity days are reviewed.
       </div>
       <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
         <FileDropzone
@@ -46,7 +47,7 @@ export default function ValidateDipForm({ onSubmit, submitting }: ValidateDipFor
           fillWidth
         />
         <FileDropzone
-          label="Team allocation (.xlsx / .csv)"
+          label="Team allocation (.xlsx / .csv) — optional"
           accept=".csv,.xlsx,.xls"
           file={teamAllocationFile}
           onChange={setTeamAllocationFile}

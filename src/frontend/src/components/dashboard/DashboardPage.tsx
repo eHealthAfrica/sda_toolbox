@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { CSSProperties, ReactNode } from 'react'
+import type { CSSProperties } from 'react'
 import type { AppView } from '../layout/AppShell'
 import { fetchJobsSummary, fetchRecentJobs } from '../../api/client'
 import type { JobRow, JobsSummary } from '../../types/jobs'
@@ -9,16 +9,19 @@ import ReliabilityCard from './ReliabilityCard'
 // clicking a job row: toolbox/job_tracker/middleware.py logs a few tool keys
 // with no frontend page yet ('hitnrun', 'contact-analysis',
 // 'submission-reviewer', 'post-implementation-report',
-// 'timespent', 'microplan-dip') — a row for one of those stays inert rather
+// 'timespent') — a row for one of those stays inert rather
 // than calling onNavigate with a view AppShell doesn't know.
 const KNOWN_VIEWS = new Set<string>([
   'h2h',
   'mlos-qc',
   'mlos-ops',
   'uuid-checker',
+  'uuid-generator',
   'reach',
   'target-area',
   'microplan-combine',
+  'microplan-daily-plan',
+  'microplan-standardize',
   'microplan-validate',
   'microplan-merger',
   'microplan-generator',
@@ -31,6 +34,7 @@ const KNOWN_VIEWS = new Set<string>([
 // Job tool keys (middleware.py) whose page is named differently.
 const TOOL_VIEW_ALIASES: Record<string, AppView> = {
   update_checkout: 'campaign-checkout',
+  'microplan-dip': 'microplan-daily-plan',
 }
 
 function formatDuration(ms: number | null): string {
@@ -41,6 +45,10 @@ function formatDuration(ms: number | null): string {
 
 interface DashboardPageProps {
   onNavigate: (view: AppView) => void
+  // Opens Admin → Reliability. Passed in because the tab state lives in App.tsx.
+  onOpenReliability: () => void
+  // App.tsx keeps every page mounted, so the job log is polled only while this tab is on screen.
+  active: boolean
 }
 
 const jobThStyle: CSSProperties = {
@@ -64,9 +72,12 @@ const VIEW_LABELS: Partial<Record<AppView, string>> = {
   'mlos-qc': 'MLoS · QC & Validation',
   'mlos-ops': 'MLoS · Standardize / Fixer / Update',
   'uuid-checker': 'UUID Checker',
+  'uuid-generator': 'UUID Generator',
   reach: 'REACH Analysis',
   'target-area': 'Target Area Generator',
   'microplan-combine': 'Microplan · Combine DMP Files',
+  'microplan-daily-plan': 'Microplan · Expand Daily Plan',
+  'microplan-standardize': 'Microplan · Standardize DIP',
   'microplan-validate': 'Microplan · Validate DIP',
   'microplan-merger': 'Microplan · DIP + Map Merger',
   'microplan-generator': 'Microplan · DIP Generator',
@@ -77,114 +88,33 @@ const VIEW_LABELS: Partial<Record<AppView, string>> = {
   'campaign-checkout': 'Campaign · Checkout Update',
 }
 
-interface QuickTool {
-  view: AppView
-  title: string
-  sub: string
-  icon: ReactNode
-}
-
-// The four quick-access destinations from the approved dashboard design
-// (sda_toolbox_frontend_design/mockup.html's "Quick access to tools" grid).
-// Real navigation, real routes — no mock data involved.
-const QUICK_TOOLS: QuickTool[] = [
-  {
-    view: 'mlos-qc',
-    title: 'MLoS · QC & Validation',
-    sub: 'Spatial and attribute QC on a settlement list',
-    icon: (
-      <svg viewBox="0 0 16 16" fill="none">
-        <path
-          d="M8 1c-2.8 0-5 2.1-5 4.9C3 9.5 8 15 8 15s5-5.5 5-9.1C13 3.1 10.8 1 8 1z"
-          stroke="currentColor"
-          strokeWidth="1.4"
-        />
-        <circle cx="8" cy="5.7" r="1.6" stroke="currentColor" strokeWidth="1.4" />
-      </svg>
-    ),
-  },
-  {
-    view: 'h2h',
-    title: 'Gridded Settlement Analysis',
-    sub: 'Coverage & visitation from GPS tracks vs. the gridded extent',
-    icon: (
-      <svg viewBox="0 0 16 16" fill="none">
-        <circle cx="8" cy="8" r="1.8" fill="currentColor" />
-        <circle cx="3" cy="4" r="1.3" fill="currentColor" opacity=".55" />
-        <circle cx="13" cy="3.5" r="1.3" fill="currentColor" opacity=".55" />
-        <circle cx="13" cy="12.5" r="1.3" fill="currentColor" opacity=".55" />
-        <circle cx="3.5" cy="12" r="1.3" fill="currentColor" opacity=".55" />
-      </svg>
-    ),
-  },
-  {
-    view: 'reach',
-    title: 'REACH Analysis',
-    sub: 'Triangulate settlement visitation across data sources',
-    icon: (
-      <svg viewBox="0 0 16 16" fill="none">
-        <path
-          d="M8 1.5l1.8 3.7 4.1.6-3 2.9.7 4.1L8 10.9l-3.6 1.9.7-4.1-3-2.9 4.1-.6L8 1.5z"
-          stroke="currentColor"
-          strokeWidth="1.3"
-          strokeLinejoin="round"
-        />
-      </svg>
-    ),
-  },
-  {
-    view: 'uuid-checker',
-    title: 'UUID Checker',
-    sub: 'Check settlement GUIDs against the database',
-    icon: (
-      <svg viewBox="0 0 16 16" fill="none">
-        <ellipse cx="8" cy="3.2" rx="6" ry="2.1" stroke="currentColor" strokeWidth="1.4" />
-        <path
-          d="M2 3.2v9.6c0 1.16 2.7 2.1 6 2.1s6-.94 6-2.1V3.2M2 8c0 1.16 2.7 2.1 6 2.1s6-.94 6-2.1"
-          stroke="currentColor"
-          strokeWidth="1.4"
-        />
-      </svg>
-    ),
-  },
-]
-
 /**
- * Home dashboard — the real-app counterpart to the approved dashboard design
- * in sda_toolbox_frontend_design/mockup.html.
+ * Admin → Dashboard: the Job activity card and the reliability summary. This used to be the app's front
+ * page; Home (HomePage.tsx) now launches modules, and these two cards moved here because they are for the
+ * people who run the Toolbox rather than the analysts who use it.
  *
- * Two of that mockup's sections carry over here: pure navigation (Quick
- * access), and Job activity, which is backed by a real backend job log (see
- * GET /jobs/summary + GET /jobs — toolbox/job_tracker/) — every real tool
- * endpoint is logged automatically by JobLoggingMiddleware, so Active/
- * Completed/Failed here are durable, server-side counts across every user
- * of this instance, not a per-tab tally that resets on refresh like the
- * state/jobTracker.tsx counter this replaced.
+ * Job activity is backed by a real backend job log (GET /jobs/summary + GET /jobs — toolbox/job_tracker/):
+ * every real tool endpoint is logged automatically by JobLoggingMiddleware, so Active/Completed/Failed
+ * here are durable, server-side counts across every user of this instance, not a per-tab tally that
+ * resets on refresh.
  *
- * The mockup's "Tool status" card (a 12/2 live-vs-blocked split) isn't
- * shown here — it was hand-maintained static text, not a number computed
- * from anything live, so it stayed out. The rest of the mockup's dashboard —
- * the settlement/QC/coverage stat tiles, the coverage map and visitation
- * charts, the Recent jobs table — was explicit sample data even in the
- * mockup itself ("sample data for design purposes"), standing in for
- * analytics aggregates that don't exist in the real backend at all (unlike
- * job activity, which has a real endpoint of its own — see above). Rather
- * than ship invented numbers that would look live to an actual analyst,
- * those sections stay out here until there's a real endpoint behind them —
- * same posture as every other page in this app.
+ * The mockup's other dashboard sections (settlement/QC/coverage tiles, coverage map, visitation charts)
+ * were sample data standing in for analytics that do not exist in the backend, so they stay out until
+ * there is an endpoint behind them — same posture as every other page in this app.
  */
-export default function DashboardPage({ onNavigate }: DashboardPageProps) {
+export default function DashboardPage({ onNavigate, onOpenReliability, active }: DashboardPageProps) {
   const [summary, setSummary] = useState<JobsSummary | null>(null)
   const [recentJobs, setRecentJobs] = useState<JobRow[]>([])
   const [loading, setLoading] = useState(true)
   const [fetchError, setFetchError] = useState(false)
 
-  // Poll GET /jobs/summary + GET /jobs on an interval while the Dashboard is
-  // mounted, so counts started by another tab/user of this instance show up
+  // Poll GET /jobs/summary + GET /jobs on an interval while this tab is on
+  // screen, so counts started by another tab/user of this instance show up
   // here too — not just what this render happened to catch on mount. 15s is
   // frequent enough to feel live without hammering the backend for a card
   // that's read far more often than it's written.
   useEffect(() => {
+    if (!active) return
     let cancelled = false
 
     async function load() {
@@ -208,7 +138,7 @@ export default function DashboardPage({ onNavigate }: DashboardPageProps) {
       cancelled = true
       clearInterval(interval)
     }
-  }, [])
+  }, [active])
 
   const activeCount = summary?.active ?? 0
   const completedCount = summary?.completed ?? 0
@@ -216,19 +146,6 @@ export default function DashboardPage({ onNavigate }: DashboardPageProps) {
 
   return (
     <div>
-      <div className="grid grid-g4" style={{ marginBottom: 16 }}>
-        {QUICK_TOOLS.map((tool) => (
-          <div key={tool.view} className="quick-tool" onClick={() => onNavigate(tool.view)}>
-            <div className="qt-icon">{tool.icon}</div>
-            <div>
-              <div className="qt-title">{tool.title}</div>
-              <div className="qt-sub">{tool.sub}</div>
-            </div>
-            <span className="qt-arrow">→</span>
-          </div>
-        ))}
-      </div>
-
       <div className="card" style={{ marginBottom: 16 }}>
         <div className="card-title">Job activity</div>
         <div className="card-sub">
@@ -295,7 +212,7 @@ export default function DashboardPage({ onNavigate }: DashboardPageProps) {
         )}
       </div>
 
-      <ReliabilityCard onOpen={() => onNavigate('reliability')} />
+      <ReliabilityCard onOpen={onOpenReliability} />
     </div>
   )
 }

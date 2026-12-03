@@ -477,6 +477,17 @@ def _check_unacknowledged(now: datetime) -> list[str]:
     return fired
 
 
+def recent_alerts(limit: int = 50) -> list[dict[str, Any]]:
+    """The newest alerts that were actually delivered (a send that reached no channel is removed again, see
+    _finish_delivery), newest first. For the Admin page's "Recent alerts" list. Holds no webhook URL or address."""
+    with _connect() as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT rule, tool, severity, sent_at, channels, summary FROM alerts_sent "
+            "WHERE channels != '' ORDER BY sent_at DESC, id DESC LIMIT ?", (limit,)).fetchall()
+    return [{**dict(row), 'channels': [c for c in row['channels'].split(',') if c]} for row in rows]
+
+
 def _prune(now: datetime) -> None:
     cutoff = (now - timedelta(days=RETENTION_DAYS)).isoformat()
     with _connect() as conn:

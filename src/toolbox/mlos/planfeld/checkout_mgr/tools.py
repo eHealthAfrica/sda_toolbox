@@ -88,6 +88,8 @@ def enrich_admin_codes(settlements: pd.DataFrame, ward_data: pd.DataFrame) -> pd
         enriched_settlements.insert(admin_index, code, enriched_settlements[admin_code], True)
         enriched_settlements.drop(columns=admin_code, inplace=True)
 
+    cols_renamer = {'primary_settlement_name': 'primarysettlement_name'}
+    enriched_settlements.rename(columns=cols_renamer, inplace=True)
     return enriched_settlements
 
 

@@ -6,8 +6,13 @@ import pandas as pd
 
 from toolbox.mlos import get_admin_col
 from toolbox.exceptions import DataError
+from toolbox.dataops.checks import Report, require_columns, require_non_empty
 from toolbox.mlos.planfeld.microplan.dip_tools import prepare_dip_data, define_team_ranges, TemplateFields, \
     line_list_issues
+
+# What the team allocation must carry for the merge; the last three are worked out from 'H2H Teams' when missing.
+TEAM_RANGE_COLUMNS = ['Team Allocation Range', 'Lowest Team Code', 'Highest Team Code']
+WARD_NOT_ALLOCATED = 'Ward not found in the team allocation'
 
 DROP_COLS = [
     'Team Code Review', 'WardCode', 'UniqueTeamCode', 'Admin Code', 'H2H Teams',
@@ -17,10 +22,20 @@ DROP_COLS = [
 
 def merge_dip_with_team_dist(dip_data: pd.DataFrame, team_dist_data: pd.DataFrame, lga_col:str, ward_col: str) -> pd.DataFrame:
     print("Merging DIP with Team Distribution Data...")
+    # The team allocation is the second file the person uploads: say what is wrong with it up front, instead of a
+    # KeyError from the middle of the merge (hardening H4).
+    allocation_report = Report('dip_generator')
+    allocation_report.add(
+        require_non_empty(team_dist_data, 'The team allocation file', code='empty_team_allocation'),
+        require_columns(team_dist_data, ['H2H Teams'], 'The team allocation file'))
+    allocation_report.raise_if_fatal()
+    team_dist_data = team_dist_data.copy()
     dip_data['WardCode'] = dip_data.apply(lambda row: f"{row[lga_col]}{row[ward_col]}", axis=1)
     team_lga, team_ward = [get_admin_col(team_dist_data, admin) for admin in ['lga', 'ward']]
     team_dist_data['Admin Code'] = team_dist_data.apply(lambda row: f"{row[team_lga]}{row[team_ward]}", axis=1)
-    # team_dist_data = define_team_ranges(team_dist_data)
+    if not set(TEAM_RANGE_COLUMNS) <= set(team_dist_data.columns):
+        # The file lists only how many teams each ward has: number them in order of ward, as the ranges always were.
+        team_dist_data = define_team_ranges(team_dist_data)
 
     dip = dip_data.merge(
         team_dist_data[['Admin Code', 'H2H Teams', "Team Allocation Range", 'Lowest Team Code', 'Highest Team Code']],
@@ -39,6 +54,10 @@ def validate_team_codes(row: pd.Series, team_col) -> str | None:
         return None
 
     min_team_code, max_team_code = row['Lowest Team Code'], row['Highest Team Code']
+    if pd.isna(min_team_code) or pd.isna(max_team_code):
+        # The ward is in the DIP but not in the team allocation (usually spelled differently): there is no range to
+        # test the code against. Say so, instead of failing on range(NA, NA).
+        return WARD_NOT_ALLOCATED
     def safe_convert(code: int | str):
         if isinstance(code, int):
             return code

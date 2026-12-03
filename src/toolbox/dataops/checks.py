@@ -86,8 +86,9 @@ class Report:
 
         Done whenever the warnings are asked for, not when the Report is made: some tools make their
         Report before they read the files. Safe to repeat: the one finding is replaced, not added again."""
-        self.findings = [f for f in self.findings if f.code != SKIPPED_ROWS_CODE]
-        self.add(skipped_rows_finding(input_notes.notes()))
+        self.findings = [f for f in self.findings if f.code not in (SKIPPED_ROWS_CODE, ENCODING_CODE)]
+        notes = input_notes.notes()
+        self.add(skipped_rows_finding(notes), encoding_finding(notes))
 
     @property
     def warnings(self) -> list[Finding]:
@@ -149,6 +150,30 @@ def skipped_rows_finding(notes: Iterable[dict[str, Any]]) -> Optional[Finding]:
         message = (f"{rows} across {len(skipped)} files had more fields than the header and were skipped "
                    f"(first in '{first['source']}'{line}).")
     return Finding(SKIPPED_ROWS_CODE, message, False, {'files': skipped})
+
+
+ENCODING_CODE = 'file_not_utf8'
+_ENCODING_LABELS = {'cp1252': 'Windows-1252', 'latin-1': 'Latin-1'}
+
+
+def encoding_finding(notes: Iterable[dict[str, Any]]) -> Optional[Finding]:
+    """One warning for every file that was not saved as UTF-8 and was read with another encoding.
+
+    The run went ahead, because the file was readable, but a letter outside the encoding that was
+    guessed would be wrong without anyone noticing, so the person is told to look at the result."""
+    files = [n for n in notes if n.get('kind') == 'encoding']
+    if not files:
+        return None
+    sources = list(dict.fromkeys(n['source'] for n in files))
+    labels = list(dict.fromkeys(_ENCODING_LABELS.get(n['encoding'], n['encoding']) for n in files))
+    label = labels[0] if len(labels) == 1 else ' or '.join(labels)
+    check = 'Check that accented letters and symbols such as apostrophes look right in the result.'
+    if len(sources) == 1:
+        message = f"'{sources[0]}' is not saved as UTF-8, so it was read as {label}. {check}"
+    else:
+        message = (f"{len(sources)} files were not saved as UTF-8 and were read as {label} "
+                   f"(first: '{sources[0]}'). {check}")
+    return Finding(ENCODING_CODE, message, False, {'files': files})
 
 
 # ---- helpers ---------------------------------------------------------------

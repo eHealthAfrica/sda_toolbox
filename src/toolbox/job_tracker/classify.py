@@ -16,15 +16,19 @@ from toolbox.errors import DataContractError
 #   resource       timeouts, out of memory, disk full, HTTP 504
 #   dependency     database / network dependency unreachable, HTTP 502/503
 #   interrupted    the job was still running when the backend restarted
+#                  (a deploy, a Docker rebuild or a crash - not the tool's fault)
 #   data_contract  the tool rejected the user's data (DataContractError)
 #   user_input     a 4xx the caller caused (bad request, wrong type, too big)
 #
-# The first four COUNT against the success-rate target. The last two are
-# reported but excluded; SLO_EXCLUDED_CATEGORIES (comma-separated) changes
-# which ones are excluded without a code change.
+# The first three COUNT against the success-rate target. The last three are
+# reported but excluded: a restart that kills a running job, a bad upload and
+# a rejected dataset say nothing about whether the tool works, so they also
+# open no incident and raise no repeated-failure alert.
+# SLO_EXCLUDED_CATEGORIES (comma-separated) changes which ones are excluded
+# without a code change; set it to 'user_input,data_contract' to count restarts again.
 
 CATEGORIES = ('code_error', 'resource', 'dependency', 'interrupted', 'data_contract', 'user_input')
-DEFAULT_EXCLUDED = ('user_input', 'data_contract')
+DEFAULT_EXCLUDED = ('user_input', 'data_contract', 'interrupted')
 CATEGORY_HEADER = 'x-error-category'
 
 
@@ -119,10 +123,26 @@ def traceback_hash(exc: BaseException) -> Optional[str]:
     return hashlib.sha1('|'.join(parts).encode('utf-8')).hexdigest()
 
 
+# How many of the toolbox's own (outer) frames the detail keeps besides the innermost three.
+APP_FRAMES = 6
+
+
+def _is_app_frame(frame: traceback.FrameSummary) -> bool:
+    path = frame.filename.replace('\\', '/')
+    return '/toolbox/' in path and '/site-packages/' not in path
+
+
 def describe_exception(exc: BaseException, limit: int = 2000) -> str:
-    """Human-readable detail for the Recent failures table: the exception and
-    the innermost three frames, trimmed to `limit` characters."""
-    lines = [f'{type(exc).__name__}: {exc}']
-    for frame in _frames(exc):
-        lines.append(f'  at {os.path.basename(frame.filename)}:{frame.lineno} in {frame.name}')
-    return '\n'.join(lines)[:limit]
+    """Human-readable detail for the Recent failures table: the exception, the innermost three frames and, so the
+    caller can be found when the crash is inside a library (a pandas or fuzzy-matching error, say), up to
+    APP_FRAMES of the toolbox's own frames above them. Frames are listed outermost first; a long message is cut
+    before the frames are, so the place of the crash is never the part that is lost. The hash above stays on the
+    innermost three frames, so it does not change."""
+    stack = traceback.extract_tb(exc.__traceback__)
+    innermost = stack[-3:]
+    outer = [frame for frame in stack[:-3] if _is_app_frame(frame)][-APP_FRAMES:]
+    frames = [f'  at {os.path.basename(frame.filename)}:{frame.lineno} in {frame.name}' for frame in outer + innermost]
+    head = f'{type(exc).__name__}: {exc}'
+    body = '\n'.join(frames)
+    room = max(limit - len(body) - 1, limit // 4)
+    return ('\n'.join([head[:room]] + frames) if frames else head)[:limit]

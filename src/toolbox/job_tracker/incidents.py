@@ -11,7 +11,8 @@ from toolbox.job_tracker.classify import excluded_categories, is_counted
 #
 # Lifecycle (see "Failure capture and categories" in the backend spec):
 #
-#   * A COUNTED failure (code_error / resource / dependency / interrupted)
+#   * A COUNTED failure (code_error / resource / dependency; not interrupted,
+#     user_input or data_contract, unless SLO_EXCLUDED_CATEGORIES says otherwise)
 #     on a tool with no unresolved incident opens one: severity sev3,
 #     failure_count 1.
 #   * Further counted failures on that tool add to failure_count and move

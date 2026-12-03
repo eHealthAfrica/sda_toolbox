@@ -354,11 +354,11 @@ class TestCompileDatasets(unittest.TestCase):
     def setUp(self):
         import logging
         from dataclasses import dataclass, field
-        from typing import Optional
+        from typing import Any, Optional
         self.error = type('DataError', (Problem,), {})
         mod = run_summary()
         self.ns = extract('target_area/v1/generate.py', ['TADatasets', 'compile_datasets'], {
-            'logging': logging, 'pd': pd, 'dataclass': dataclass, 'field': field, 'Optional': Optional,
+            'logging': logging, 'pd': pd, 'dataclass': dataclass, 'field': field, 'Optional': Optional, 'Any': Any,
             'gpd': types.SimpleNamespace(GeoDataFrame=GridFrame), 'DataError': self.error,
             'SkippedState': mod.SkippedState, 'planned_match': mod.planned_match})
 

@@ -24,13 +24,13 @@ def set_dip(days: str, day_col: int):
     return pd.NA
 
 
-def populate_daily_implementation_plan(microplan: pd.DataFrame):
-    activity_day_col = find_column(microplan, 'Days')
-    days_entries = microplan.loc[microplan['Days'].notnull(), activity_day_col].unique().tolist()
+def populate_daily_implementation_plan(microplan: pd.DataFrame, activity_day_col: str):
+    # activity_day_col = find_column(microplan, 'Days')
+    days_entries = microplan.loc[microplan[activity_day_col].notnull(), activity_day_col].unique().tolist()
     campaign_duration = determine_campaign_days(days_entries)
     for num in range(1, campaign_duration + 1, 1):
         day_col = f'Day {num}'
         microplan.insert(len(microplan.columns), f'Day {num}', '')
-        microplan[day_col] = microplan['Days'].apply(lambda x: set_dip(x, num))
+        microplan[day_col] = microplan[activity_day_col].apply(lambda x: set_dip(x, num))
 
     return microplan

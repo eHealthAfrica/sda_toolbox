@@ -214,10 +214,10 @@ def _reconcile_stale_active_jobs() -> None:
     # on the Dashboard until the heat death of the universe. Runs once at
     # import time, before anything else can INSERT a fresh 'active' row.
     #
-    # These rows are filed under the `interrupted` category, which counts
-    # against the success rate and opens (or adds to) an incident for the
-    # tool, so a restart that kills a running job is visible on the
-    # Reliability page.
+    # These rows are filed under the `interrupted` category. It is reported
+    # on the Reliability page but excluded by default (see classify.py): it
+    # does not count against the success rate and opens no incident, because
+    # a restart says nothing about whether the tool itself works.
     now = datetime.now(timezone.utc).isoformat()
     with _connect() as conn:
         stale_ids = [row[0] for row in conn.execute("SELECT id FROM jobs WHERE status = 'active'")]

@@ -383,3 +383,18 @@ def clear_uuid_cache() -> int:
             return db.execute(f"DELETE FROM {CACHE_TABLE}").rowcount
     finally:
         db.close()
+
+
+def uuid_cache_stats() -> dict:
+    """How many UUIDs are reserved right now, and when the oldest and newest reservation were made (ISO, UTC;
+    both None when nothing is reserved). Read-only: the Admin page shows it next to the Clear button."""
+    db = _open_uuid_cache()
+    try:
+        count, oldest, newest = db.execute(
+            f"SELECT COUNT(*), MIN(created_at), MAX(created_at) FROM {CACHE_TABLE}").fetchone()
+    finally:
+        db.close()
+
+    def iso(stamp):  # SQLite's CURRENT_TIMESTAMP is 'YYYY-MM-DD HH:MM:SS' in UTC
+        return stamp.replace(' ', 'T') + '+00:00' if stamp else None
+    return {'count': count, 'oldest': iso(oldest), 'newest': iso(newest)}

@@ -1,6 +1,6 @@
 import type { TrackingFormInput } from '../types/h2h'
 import type { QcFormInput } from '../types/mlos'
-import type { UuidCheckResult } from '../types/uuidChecker'
+import type { GeneratedUuids, UuidCheckResult } from '../types/uuidChecker'
 import type { ReachFormInput } from '../types/reach'
 import type { TargetAreaFormInput, BufferTargetAreaFormInput, TargetAreaResponse } from '../types/targetArea'
 import type { FixerFormInput, StandardizeFormInput, UpdateValidationFormInput } from '../types/mlosOps'
@@ -14,9 +14,12 @@ import type { PostImplementationFormInput, PostReport } from '../types/postImple
 import type { DeviceTrackingFormInput } from '../types/deviceTracking'
 import type { Incident, IncidentPatch, IncidentStatus, JobsStats, ReadyReport, StatsWindow } from '../types/reliability'
 import type { JobLogsResponse } from '../types/jobLogs'
+import type { AlertsResponse, UploadLimit, UuidCacheInfo } from '../types/admin'
 import { jobIdHeaders } from '../utils/jobLogs'
 import { readableBody, readableMessage } from '../utils/apiErrorText'
 import type { CheckoutFormInput, CheckoutResponse } from '../types/checkout'
+import type { DailyPlanFormInput, DailyPlanResponse } from '../types/dailyPlan'
+import type { StandardizeDipFormInput, StandardizeDipResponse } from '../types/dipStandardize'
 import { parseCheckoutSummary } from '../utils/checkout'
 import { parseTargetAreaSummary } from '../utils/targetAreaRun'
 import {
@@ -584,6 +587,17 @@ export async function checkUuidBatch(uuids: string[]): Promise<UuidCheckResult[]
 }
 
 /**
+ * Calls GET /uuid_generate (toolbox/apps/db_access/uuid_checker.py): `number` new UUIDs that are neither in
+ * the MLoS nor reserved. The backend runs them through the batch checker, so they come back already reserved.
+ */
+export async function generateUuids(number: number): Promise<GeneratedUuids> {
+  const params = new URLSearchParams({ number: String(number) })
+  const response = await apiFetch(`${API_BASE_URL}/uuid_generate?${params.toString()}`)
+  await throwIfNotOk(response)
+  return response.json()
+}
+
+/**
  * Calls GET /jobs/summary (toolbox/job_tracker/router.py). Active/Completed/
  * Failed counts across every user of this backend instance — what the
  * Dashboard's "Job activity" card reads instead of the old session-only
@@ -692,6 +706,60 @@ export async function fetchReady(): Promise<ReadyReport> {
 }
 
 /**
+ * Calls GET /jobs with the filters the Admin page offers: newest first, optionally only one status and/or
+ * only user runs or only canary runs. A backend without a filter ignores it, so callers that need it exact
+ * filter the rows again.
+ */
+export async function fetchJobs(options: {
+  limit?: number
+  status?: JobRow['status']
+  source?: 'user' | 'canary'
+} = {}): Promise<JobRow[]> {
+  const params = new URLSearchParams({ limit: String(options.limit ?? 50) })
+  if (options.status) params.set('status', options.status)
+  if (options.source) params.set('source', options.source)
+  const response = await apiFetch(`${API_BASE_URL}/jobs?${params.toString()}`)
+  await throwIfNotOk(response)
+  const data: { jobs: JobRow[] } = await response.json()
+  return data.jobs
+}
+
+/**
+ * Calls GET /alerts: which alert channels the server has set up (true/false only) and the newest alerts that
+ * were delivered. Rejects with ApiError (status 404) on a backend without the route.
+ */
+export async function fetchAlerts(limit = 50): Promise<AlertsResponse> {
+  const params = new URLSearchParams({ limit: String(limit) })
+  const response = await apiFetch(`${API_BASE_URL}/alerts?${params.toString()}`)
+  await throwIfNotOk(response)
+  return response.json()
+}
+
+/** Calls GET /upload-limit: the largest request the API accepts, or null when the limit is off. */
+export async function fetchUploadLimit(): Promise<UploadLimit> {
+  const response = await apiFetch(`${API_BASE_URL}/upload-limit`)
+  await throwIfNotOk(response)
+  return response.json()
+}
+
+/** Calls GET /uuid_cache: how many UUIDs are reserved, and when the oldest and newest were reserved. */
+export async function fetchUuidCache(): Promise<UuidCacheInfo> {
+  const response = await apiFetch(`${API_BASE_URL}/uuid_cache`)
+  await throwIfNotOk(response)
+  return response.json()
+}
+
+/**
+ * Calls DELETE /uuid_cache: removes every reserved UUID and answers how many were removed. Run it after a new
+ * MLoS version has been loaded, when the reserved UUIDs have been adopted into it.
+ */
+export async function clearUuidCache(): Promise<{ cleared: number }> {
+  const response = await apiFetch(`${API_BASE_URL}/uuid_cache`, { method: 'DELETE' })
+  await throwIfNotOk(response)
+  return response.json()
+}
+
+/**
  * Calls GET /jobs/{jobId}/logs?after=N (proposed in the Reliability spec,
  * section "Live job logs"): log lines for a running or finished job with a
  * sequence number above `after`. `jobId` is the id the browser generated and
@@ -787,8 +855,9 @@ export async function submitCombineDmpFiles(dmpFiles: File, dip: DipExpansion): 
 
 /**
  * Calls POST /dip/validator (toolbox/apps/planfeld/dip_template.py::
- * validate_microplan). Both params are explicitly `File(...)`-wrapped
- * UploadFile fields, so both go in the multipart body.
+ * validate_microplan). Both params are UploadFile fields, so both go in the
+ * multipart body. The team allocation file is optional (`Form(None)` on the
+ * route): it is left out of the body when none was chosen.
  *
  * Unlike submitCombineDmpFiles above, this route IS called directly by its
  * page (MicroplanValidatePage) — the shape genuinely matches: it already
@@ -799,14 +868,14 @@ export async function submitCombineDmpFiles(dmpFiles: File, dip: DipExpansion): 
  * code and an older sample workbook — handled defensively in
  * utils/microplanValidateParse.ts, not a reason to avoid calling the route).
  */
-export async function submitValidateDip(settlementsFile: File, teamAllocationFile: File): Promise<Blob> {
-  if (!settlementsFile || !teamAllocationFile) {
-    throw new Error('Both a DIP/settlements file and a team allocation file are required.')
+export async function submitValidateDip(settlementsFile: File, teamAllocationFile: File | null): Promise<Blob> {
+  if (!settlementsFile) {
+    throw new Error('A DIP/settlements file is required.')
   }
 
   const formData = new FormData()
   formData.append('settlements_file', settlementsFile)
-  formData.append('team_allocation_file', teamAllocationFile)
+  if (teamAllocationFile) formData.append('team_allocation_file', teamAllocationFile)
 
   const response = await apiFetch(`${API_BASE_URL}/dip/validator`, {
     method: 'POST',
@@ -879,8 +948,9 @@ export async function submitDipMapMerger(
  * and this is missing, mirrored here as a guard clause.
  *
  * Returns a zip of one PDF per field team (nested one folder deeper, inside
- * "DIPS.zip/" — see utils/dipGeneratorParse.ts) plus a "DIP.csv" of the
- * standardized dataset at the zip root.
+ * "DIPS.zip/" — see utils/dipGeneratorParse.ts) plus a workbook of the
+ * standardized dataset ("<upload name> DIP.xlsx", also inside "DIPS.zip/"; older
+ * builds returned a "DIP.csv" at the zip root instead).
  *
  * This function is called once per BATCH, not once per run — DipGeneratorPage
  * splits the uploaded dip_file into per-LGA batches client-side and calls
@@ -1216,7 +1286,8 @@ export async function submitDeviceTracking(input: DeviceTrackingFormInput, clien
  * SpatiaLite checkout up to date with a new MLoS. Multipart fields: `settlement` (the MLoS), `db_checkout`
  * (the current checkout database) and `new_takeoff` (coordinates for takeoff points that are new).
  *
- * The response body is the updated database. Two optional response headers add to it:
+ * The response body is a zip holding the updated database and a CSV of the updated settlement table. Two optional
+ * response headers add to it:
  * `X-Checkout-Summary` (the counts shown on the Checkout page, see utils/checkout.ts) and `X-Data-Warning`. Both have to be
  * listed in sda_toolbox.py's CORS `expose_headers` for the browser to let this code read them; without that
  * they read as null and the page just shows the download.
@@ -1240,6 +1311,74 @@ export async function submitCheckoutUpdate(input: CheckoutFormInput): Promise<Ch
   return {
     blob,
     summary: parseCheckoutSummary(response.headers.get('X-Checkout-Summary')),
+    warning: response.headers.get('X-Data-Warning'),
+  }
+}
+
+/**
+ * Calls POST /microplan (toolbox/apps/planfeld/dip.py::extract_daily_plan). `dip_file` is an explicit
+ * `File(...)` upload field, so it goes in the multipart body; `day_col` (the column that names the activity
+ * days) is a `Query(...)` parameter, so it goes in the query string.
+ *
+ * The response body is the micro plan as a CSV with a Day 1, Day 2, ... column added per campaign day. The file is
+ * checked before it is expanded: a micro plan with no usable Days column (and the other cases in
+ * toolbox/dataops/microplan.py) is refused with a 422 that says what to fix, which throwIfNotOk turns into the
+ * error text the page shows. Smaller problems come back in the optional `X-Data-Warning` header, which has to
+ * be listed in sda_toolbox.py's CORS `expose_headers` for the browser to let this code read it.
+ */
+export async function submitDailyPlan(input: DailyPlanFormInput): Promise<DailyPlanResponse> {
+  if (!input.dipFile) throw new Error('The micro plan (DIP) file is required.')
+  if (!input.dayCol.trim()) throw new Error('The activity day column is required.')
+
+  const formData = new FormData()
+  formData.append('dip_file', input.dipFile)
+
+  const params = new URLSearchParams()
+  params.append('day_col', input.dayCol)
+
+  const response = await apiFetch(`${API_BASE_URL}/microplan?${params.toString()}`, {
+    method: 'POST',
+    body: formData,
+  })
+
+  await throwIfNotOk(response)
+  return {
+    blob: await response.blob(),
+    warning: response.headers.get('X-Data-Warning'),
+  }
+}
+
+/**
+ * POST /microplan/standardize (toolbox/apps/planfeld/dip.py, standardize_daily_plan): rewrite the activity day column
+ * as "Day 1, 3" and the team code column as a three-digit code, and add a unique_team_code column. The response body
+ * is an Excel workbook: a "Standardized" sheet with every standardized row and a "QC Review" sheet with the rows that
+ * broke a rule (a team code that cannot be split, a day with no day number, ...), as uploaded, with what to check.
+ *
+ * `dip_file` goes in the FormData; `day_col`, `team_col` and `split_teams` are Query parameters. A column left empty
+ * is not sent, so the tool looks for it. The file is checked first (toolbox/dataops/dip_standardize.py): one with no
+ * usable day or team column is refused with a 422 that says what to fix, which throwIfNotOk turns into the error
+ * text the page shows. A row that breaks a rule never stops the run; the counts come back in the optional
+ * `X-Data-Warning` header.
+ */
+export async function submitStandardizeDip(input: StandardizeDipFormInput): Promise<StandardizeDipResponse> {
+  if (!input.dipFile) throw new Error('The micro plan (DIP) file is required.')
+
+  const formData = new FormData()
+  formData.append('dip_file', input.dipFile)
+
+  const params = new URLSearchParams()
+  if (input.dayCol.trim()) params.append('day_col', input.dayCol.trim())
+  if (input.teamCol.trim()) params.append('team_col', input.teamCol.trim())
+  params.append('split_teams', String(input.splitTeams))
+
+  const response = await apiFetch(`${API_BASE_URL}/microplan/standardize?${params.toString()}`, {
+    method: 'POST',
+    body: formData,
+  })
+
+  await throwIfNotOk(response)
+  return {
+    blob: await response.blob(),
     warning: response.headers.get('X-Data-Warning'),
   }
 }

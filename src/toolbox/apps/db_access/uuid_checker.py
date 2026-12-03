@@ -1,12 +1,13 @@
-from uuid import UUID
+from uuid import UUID, uuid4
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, Query
 from starlette.concurrency import run_in_threadpool
 
 from toolbox.tools import uuid_cache, clear_uuid_cache, search_uuid_cache, search_uuid_cache_many
+from toolbox.tools.helper import uuid_cache_stats
 from toolbox.configs import CONFIG
 from toolbox.access import ReadDBData
-from toolbox.models.db import Availability, UUIDResponse, UUIDResponses, Reasons
+from toolbox.models.db import Availability, GeneratedUUIDs, UUIDResponse, UUIDResponses, Reasons
 
 router = APIRouter()
 
@@ -26,6 +27,13 @@ async def uuid_exist(uuid: UUID) -> UUIDResponse:
 
     # Available. `uuid_cache` reserves it on the way out.
     return UUIDResponse(uuid=uuid, is_available=Availability.AVAILABLE)
+
+
+@router.get("/uuid_cache", tags=['Accessor'])
+async def read_uuid_cache() -> dict:
+    """How many UUIDs are reserved, and when the oldest and newest were reserved. Read-only; the Admin page
+    shows it before offering to clear the reservations."""
+    return await run_in_threadpool(uuid_cache_stats)
 
 
 @router.delete("/uuid_cache", tags=['Accessor'])
@@ -62,3 +70,32 @@ async def batch_check_uuid_exist(uuids: list[UUID]) -> UUIDResponses:
 
     # Available ones are reserved by `uuid_cache` on the way out.
     return UUIDResponses(response=await run_in_threadpool(check_all))
+
+
+MAX_GENERATE = 10_000
+_MAX_GENERATE_ROUNDS = 10
+
+
+@router.get("/uuid_generate", tags=['Accessor'], response_model=GeneratedUUIDs)
+async def generate_uuids(number: int = Query(..., ge=1, le=MAX_GENERATE,
+                                             description='How many new UUIDs to generate')) -> GeneratedUUIDs:
+    """Generate `number` new UUIDs that are neither in the MLoS nor reserved.
+
+    Each candidate goes through `batch_check_uuid_exist`, which also reserves the available ones, so they are
+    not handed out again. Any candidate that is taken is replaced with a fresh one and checked again."""
+    accepted: list[UUID] = []
+    regenerated = 0
+    for _ in range(_MAX_GENERATE_ROUNDS):
+        wanted = number - len(accepted)
+        if wanted == 0:
+            break
+        checked = await batch_check_uuid_exist([uuid4() for _ in range(wanted)])
+        available = [r.uuid for r in checked.response if r.is_available == Availability.AVAILABLE]
+        regenerated += wanted - len(available)
+        accepted.extend(available)
+
+    if len(accepted) < number:
+        # A uuid4 collision is astronomically unlikely; repeated misses mean something is wrong, not bad luck.
+        raise HTTPException(status_code=503, detail=f'Could only generate {len(accepted)} of {number} available '
+                                                    f'UUIDs after {_MAX_GENERATE_ROUNDS} rounds; try again.')
+    return GeneratedUUIDs(uuids=accepted, regenerated=regenerated)

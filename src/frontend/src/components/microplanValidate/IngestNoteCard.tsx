@@ -29,8 +29,12 @@ export default function IngestNoteCard({ analysis }: IngestNoteCardProps) {
         <NoteStat n={analysis.rawSettlementRows} label="settlement rows in the DIP" />
         <NoteStat n={analysis.settlementsCarried} label="carried into validation" />
         <NoteStat n={analysis.settlementsSplitAcrossTeams} label="settlements split across 2–5 teams" />
-        <NoteStat text={`${analysis.wardsMatched} / ${analysis.wardCount}`} label="wards matched to Team Allocation" />
-        <NoteStat n={analysis.wardsUnmatched} label="unmatched wards" />
+        {analysis.allocationProvided && (
+          <>
+            <NoteStat text={`${analysis.wardsMatched} / ${analysis.wardCount}`} label="wards matched to Team Allocation" />
+            <NoteStat n={analysis.wardsUnmatched} label="unmatched wards" />
+          </>
+        )}
       </div>
       {analysis.settlementsDropped > 0 && (
         <div

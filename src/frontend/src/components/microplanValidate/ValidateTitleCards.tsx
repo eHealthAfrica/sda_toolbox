@@ -29,7 +29,7 @@ export default function ValidateTitleCards({ analysis }: ValidateTitleCardsProps
           label="LGAs"
           value={analysis.lgaCount.toLocaleString()}
           accentColor="#2c5f9e"
-          hint="see unaccounted teams by LGA below"
+          hint={analysis.allocationProvided ? 'see unaccounted teams by LGA below' : undefined}
         />
         <StatCard
           label="Wards"
@@ -60,6 +60,8 @@ export default function ValidateTitleCards({ analysis }: ValidateTitleCardsProps
       </div>
 
       <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 16 }}>
+        {analysis.allocationProvided && (
+          <>
         <StatCard
           label="Unaccounted Teams"
           value={analysis.unaccountedTeams.toLocaleString()}
@@ -72,6 +74,8 @@ export default function ValidateTitleCards({ analysis }: ValidateTitleCardsProps
           accentColor="var(--color-warning)"
           hint={`allocated code numbers never seen in any ward's DIP — ${analysis.nonCompliantTeamCodeWards} of ${analysis.wardCount} wards affected (Missing Teams). Backend comparison bug, not a reliable count — see note below`}
         />
+          </>
+        )}
         <StatCard
           label="Teams Missing Activity Days"
           value={`${analysis.teamsMissingDays.toLocaleString()} (${analysis.teamsMissingDaysPct.toFixed(0)}%)`}
@@ -80,6 +84,7 @@ export default function ValidateTitleCards({ analysis }: ValidateTitleCardsProps
         />
       </div>
 
+      {analysis.allocationProvided && (
       <div
         style={{
           background: '#fff2d6',
@@ -112,6 +117,7 @@ export default function ValidateTitleCards({ analysis }: ValidateTitleCardsProps
         <b>Unaccounted Teams</b> and <b>Teams Missing Activity Days</b> compare <i>counts</i> rather than specific
         code numbers, so neither bug touches them — they're the reliable signals on this page.
       </div>
+      )}
     </>
   )
 }

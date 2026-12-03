@@ -48,8 +48,10 @@ CLIENT_JOB_ID_HEADER = b'x-client-job-id'
 TOOL_ENDPOINTS: dict[tuple[str, str], tuple[str, str]] = {
     ('GET', '/uuid_check'): ('uuid-checker', 'UUID Checker — single lookup'),
     ('POST', '/uuid_batch_checker'): ('uuid-checker', 'UUID Checker — batch'),
+    ('GET', '/uuid_generate'): ('uuid-generator', 'UUID Generator'),
     ('POST', '/aggregator/dmp/combine'): ('microplan-combine', 'Microplan — Combine DMP Files'),
     ('POST', '/microplan'): ('microplan-dip', 'Microplan — DIP (legacy)'),
+    ('POST', '/microplan/standardize'): ('microplan-standardize', 'Microplan — Standardize DIP'),
     ('POST', '/dip/merger'): ('microplan-merger', 'Microplan — DIP + Map Merger'),
     ('POST', '/dip/validator'): ('microplan-validate', 'Microplan — Validate DIP'),
     ('POST', '/dip/generator'): ('microplan-generator', 'Microplan — DIP Generator'),

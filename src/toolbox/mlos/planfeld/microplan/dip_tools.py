@@ -1,9 +1,9 @@
 import re
-from pathlib import Path
 from dataclasses import dataclass
 
 import pandas as pd
 
+from toolbox.dataops.dip_standardize import entry_text, qc_issues, split_team_codes, standardize_day_entry
 from toolbox.exceptions import DataError
 from toolbox.mlos import get_admin_col
 from toolbox.tools import find_column
@@ -39,7 +39,7 @@ def clean_team_code(value):
     if isinstance(value, int):
         return str(int(value)).replace('.0','')
     # Ensure it's a string, then replace any of the 4 chars with ;
-    return re.sub(r'[&,_/]', ';', str(value))
+    return re.sub(r'[&,_/-]', ';', str(value))
 
 
 def clean_activity_days(value: str):
@@ -104,13 +104,14 @@ def prepare_dip_data(dataset: pd.DataFrame) -> tuple[pd.DataFrame, TemplateField
         (dataset[team_col].notna())
         ]
 
-    dataset = validate_team_codes(dataset, team_col)
-    dataset = split_record_to_rows(dataset, team_col)
+    # dataset = validate_team_codes(dataset, team_col)
+    # dataset = split_record_to_rows(dataset, team_col)
     dataset[team_col] = dataset[team_col].astype('string')
     dataset[team_col] = dataset[team_col].str.pad(3, 'left', '0')
-    dataset['unique_team_code'] = dataset.apply(lambda row: f"{row[lga]}_{row[ward]}_{row[team_col]}", axis=1)
+    dataset['unique_team_code'] = dataset.apply(
+        lambda row: f"{row[state]}_{row[lga]}_{row[ward]}_{row[team_col]}", axis=1)
 
-    dataset = standardize_activity_days(dataset, days_col)
+    # dataset = standardize_activity_days(dataset, days_col)
     take_off_col = find_column(dataset, 'Take off', 'ignore')
     households = find_column(dataset, 'households', 'ignore')
     category_col = find_column(dataset, 'category', 'ignore')
@@ -148,3 +149,72 @@ def line_list_issues(dataset: pd.DataFrame, review_column: str, fields: Template
 
     issues_log = issues_data['Msg'].tolist()
     return "\n".join(issues_log)
+
+
+@dataclass
+class StandardizedDip:
+    data: pd.DataFrame      # the standardized rows
+    review: pd.DataFrame    # the rows that broke a rule, as uploaded, with what to check
+    day_col: str
+    team_col: str
+    lga: str | None
+    ward: str | None
+
+
+def standardize_dip(
+        dataset: pd.DataFrame, day_col: str = None, team_col: str = None, split_teams: bool = True) -> StandardizedDip:
+    """Standardize the activity day and team code columns of a DIP.
+
+    The activity day becomes "Day 1, 3" (every digit written, once each, in order) and the team code a three-digit code
+    ("12/13" -> "012" and "013"; a six-digit "123587" -> "123" and "587"). An "H2H" prefix is dropped ("H2H12" -> "012",
+    house-to-house teams being the norm); "SP" (Special Team) and "FP" (Fixed Post) are kept ("SP03" -> "SP003"). With `split_teams` a settlement that lists
+    several teams gets a row for each of them, as the validator expects; without it the codes stay in one cell, joined
+    by ";". A `unique_team_code` column (LGA_Ward_Team) is added when the LGA and Ward columns are found.
+
+    Nothing a row holds stops the run. A row that breaks a rule (see toolbox.dataops.dip_standardize.qc_issues: a team
+    code that cannot be split, a day with no day number, a missing team or day, ...) is standardized as far as it
+    can be, with what cannot be read kept as written, and is also listed in `review` exactly as uploaded, with what to
+    check. Rows with neither a day nor a team are left out of `data` and appear in `review` only.
+
+    `day_col` and `team_col` are the columns to use; when one is not given it is looked up as prepare_dip_data does.
+    """
+    source = dataset.reset_index(drop=True)
+    day_col = day_col or find_day_of_activity_col(source)
+    team_col = team_col or find_column(source, 'Team')
+    lga, ward = (get_admin_col(source, admin, 'ignore') for admin in ('lga', 'ward'))
+
+    days = source[day_col].map(entry_text)
+    teams = source[team_col].map(entry_text)
+    review = _review_rows(source, days, teams, day_col, team_col)
+
+    dip = source.loc[days.notna() | teams.notna()].copy()
+    dip[day_col] = dip[day_col].map(standardize_day_entry)
+    codes = dip[team_col].map(split_team_codes)
+    if split_teams:
+        dip[team_col] = codes.map(lambda parts: parts or [None])
+        dip = dip.explode(team_col, ignore_index=True)
+    else:
+        dip[team_col] = codes.map(lambda parts: ';'.join(parts) if parts else None)
+        dip = dip.reset_index(drop=True)
+
+    if lga and ward:
+        dip['unique_team_code'] = [
+            f"{lga_name}_{ward_name}_{team}" if isinstance(team, str) else None
+            for lga_name, ward_name, team in zip(dip[lga], dip[ward], dip[team_col])]
+
+    return StandardizedDip(dip, review, day_col, team_col, lga, ward)
+
+
+def _review_rows(source: pd.DataFrame, days: pd.Series, teams: pd.Series, day_col: str, team_col: str) -> pd.DataFrame:
+    """The rows of the upload that broke a rule, untouched, with the row number in the upload, what is wrong, and what
+    the day and team code became. The same columns whether or not there are any rows."""
+    issues = [qc_issues(day, team) for day, team in zip(days, teams)]
+    flagged = [i for i, found in enumerate(issues) if found]
+
+    review = source.iloc[flagged].copy()
+    review[f'{day_col} (standardized)'] = days.iloc[flagged].map(standardize_day_entry)
+    review[f'{team_col} (standardized)'] = teams.iloc[flagged].map(lambda team: ';'.join(split_team_codes(team)) or None)
+    review.insert(0, 'QC Code', [';'.join(code for code, _text in issues[i]) for i in flagged], allow_duplicates=True)
+    review.insert(0, 'QC Issue', [' '.join(text for _code, text in issues[i]) for i in flagged], allow_duplicates=True)
+    review.insert(0, 'Source Row', [i + 2 for i in flagged], allow_duplicates=True)     # row 1 of the upload is the header
+    return review.reset_index(drop=True)

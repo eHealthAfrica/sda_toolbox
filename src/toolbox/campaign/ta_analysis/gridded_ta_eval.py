@@ -10,6 +10,14 @@ from toolbox.access import ReadDBData
 from toolbox.mlos import detect_unique_admin_field, construct_new_unique
 
 
+def calculate_weights_totals(summary_data: pd.DataFrame) -> pd.DataFrame:
+    logging.info('Calculating Totals and Weights')
+    summary_data['Total'] = summary_data['Visited'] + summary_data['Not Yet Visited']
+    summary_data['Total Weight'] = summary_data['Visited Weight'] + summary_data['Not Yet Visited Weight']
+
+    return summary_data
+
+
 def generate_ta_cumulative_summary(target_area: gpd.GeoDataFrame, unique_col: str) -> pd.DataFrame:
     """Generates the Visitation count summary from the Target Area Dataset using the Unique Column
 
@@ -22,31 +30,49 @@ def generate_ta_cumulative_summary(target_area: gpd.GeoDataFrame, unique_col: st
     """
     logging.info(f"Generating Summary of Visitation by {unique_col}")
     target_area.drop_duplicates(subset=['rowid', 'visitation'], inplace=True)
-    cum_summary = (
-        target_area.groupby(by=[unique_col, 'visitation'])
-        .size()
-        .reset_index(name='count')
-        .pivot_table(values='count', columns='visitation', index=unique_col)
+    cumm_summary = target_area.pivot_table(
+        index=unique_col,
+        columns='visitation',
+        values='weight',
+        aggfunc=['count', 'sum'],
+        fill_value=0
     )
 
-    logging.info("Calculating Total")
-    cum_summary.fillna(0, inplace=True)
-    cum_summary["Total"] = cum_summary['Not Yet Visited'] + cum_summary['Visited']
+    cumm_summary.columns = [f"{col[1]}_{col[0]}" for col in cumm_summary.columns]
+    cumm_std_summary = cumm_summary.reset_index()
+    col_renamer = {col: col.replace('_count', '').replace('_sum', ' Weight') for col in cumm_std_summary.columns}
+    cumm_std_summary.rename(columns=col_renamer, inplace=True)
 
-    return cum_summary
+    summary_weights = calculate_weights_totals(cumm_std_summary)
+
+    logging.info("Calculating Total")
+    summary_weights.fillna(0, inplace=True)
+    summary_weights["Total"] = summary_weights['Not Yet Visited'] + summary_weights['Visited']
+
+    return summary_weights
 
 
 def calculate_coverage(summary_data: pd.DataFrame) -> pd.DataFrame:
     """Sets the Visitation Status and Calculates Coverage"""
     logging.info('Calculating Settlement Coverage')
-    summary_data['visitation'] = np.where(
-        summary_data['Visited']>=1,
+
+    summary_data['Coverage'] = summary_data['Visited'] / summary_data['Total']
+    summary_data['Weighted Coverage'] = (summary_data['Visited'] * summary_data['Visited Weight']) / (
+                summary_data['Total'] * summary_data['Total Weight'])
+
+    summary_data[['Coverage', 'Weighted Coverage']].fillna(0, inplace=True)
+
+    return summary_data
+
+
+def set_visitation(coverage_summary: pd.DataFrame) -> pd.DataFrame:
+    coverage_summary['visitation'] = np.where(
+        coverage_summary['Weighted Coverage'] >0.0,
         'Visited',
         'Not Yet Visited'
     )
 
-    summary_data['Coverage'] = summary_data['Visited']/summary_data['Total']
-    return summary_data
+    return coverage_summary
 
 
 def find_and_update_visited_grids(tracks: gpd.GeoDataFrame, target_area: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
@@ -83,7 +109,7 @@ def find_and_update_visited_grids(tracks: gpd.GeoDataFrame, target_area: gpd.Geo
 
 def gridded_settlement_visitation(tracks: gpd.GeoDataFrame, states: list[str]):
     datasets: dict = CONFIG['DATASETS']
-    gridded_ta_data = ReadDBData(datasets['gridded_settlement_extent'], True).read_data({'statename': states})
+    gridded_ta_data = ReadDBData(datasets['gridded_settlement_extent'], True).read_data({'state_name': states})
     gridded_ta_col: str | None ='eha_guid' # detect_unique_admin_field(gridded_ta_data)
     if not gridded_ta_col:
         gridded_ta_col: str = 'eha_guid'
@@ -95,5 +121,6 @@ def gridded_settlement_visitation(tracks: gpd.GeoDataFrame, states: list[str]):
     gridded_target_area = find_and_update_visited_grids(tracks, gridded_ta_data)
     cumulative_summary = generate_ta_cumulative_summary(gridded_target_area, gridded_ta_col)
     updated_cumulative_summary = calculate_coverage(cumulative_summary)
+    updated_cumulative_summary = set_visitation(updated_cumulative_summary)
 
     return updated_cumulative_summary, gridded_ta_col

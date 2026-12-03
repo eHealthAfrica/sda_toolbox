@@ -1,12 +1,15 @@
+import logging
+from typing import Any
+
 import pandas as pd
 from tqdm import tqdm
-from typing import Any
-from functools import cached_property, cache
+import geopandas as gpd
 from fuzzywuzzy import process
+from rapidfuzz import fuzz as rf_fuzz, process as rf_process, utils as rf_utils
 
-from toolbox.models import State, Policy
 from toolbox.configs import CONFIG
 from toolbox.access import ReadDBData
+from toolbox.models import State, Policy
 from toolbox.exceptions import DataError
 from toolbox.mlos import get_admin_col, AdminColumns
 
@@ -29,11 +32,15 @@ def compare_admin_data(row: pd.Series, admin_col: str, admin_names: list) -> str
 
 
 def compare_admin_data_ii(record_admin:str, admin_names: list) -> str:
-    match = process.extractBests(record_admin, admin_names, score_cutoff=80, limit=1)
+    # rapidfuzz with fuzzywuzzy's defaults (WRatio on lower-cased, punctuation-stripped text): the same choice as
+    # fuzzywuzzy's extractBests(limit=1), many times faster.
+    match = rf_process.extractOne(
+        record_admin, admin_names, scorer=rf_fuzz.WRatio, processor=rf_utils.default_process, score_cutoff=80)
+
     if not match:
         return record_admin
 
-    return match[0][0]
+    return match[0]
 
 
 def standardize_admin_records(dataset: pd.DataFrame, purpose: Policy):
@@ -69,5 +76,45 @@ def standardize_admin_records(dataset: pd.DataFrame, purpose: Policy):
     tqdm.pandas(desc='checking lga names')
     dataset[admin.lga] = dataset.progress_apply(compare_admin_data, args=(admin.lga, lgas), axis=1)
     dataset.drop_duplicates(subset='unique_code', keep='first', inplace=True)
+
+    return dataset
+
+
+def standardize_admin(dataset: gpd.GeoDataFrame | pd.DataFrame, admin: AdminColumns | None) -> gpd.GeoDataFrame | pd.DataFrame:
+    admin = admin if admin else AdminColumns.create_by_search(dataset)
+    admin_columns = admin.__dict__
+    for level, admin_col in admin_columns.items():
+        dataset[admin_col] = dataset[admin_col].str.title().str.replace('_', '-')
+
+    return dataset
+
+
+def standardize_admin_records_to_boundary(dataset: pd.DataFrame, admin: AdminColumns, boundary: pd.DataFrame) -> pd.DataFrame:
+    logging.info('Standardize Admin Records')
+    dataset = standardize_admin(dataset, admin)
+
+    # 'State*LGA' and 'State*LGA*Ward' keys are built with zip + f-strings instead of row-wise apply: the same strings
+    # (a blank still becomes 'nan'), without building a Series per row. The boundary is no longer modified.
+    boundary_lgas = [f"{state}*{lga}" for state, lga in zip(boundary['statename'], boundary['lganame'])]
+    boundary_wards = list(dict.fromkeys(f"{lga}*{ward}" for lga, ward in zip(boundary_lgas, boundary['wardname'])))
+    boundary_lgas = list(dict.fromkeys(boundary_lgas))
+
+    lga_keys = [f"{state}*{lga}" for state, lga in zip(dataset[admin.state], dataset[admin.lga])]
+    lga_renamer = {lga: compare_admin_data_ii(lga, boundary_lgas) for lga in dict.fromkeys(lga_keys)}
+    lga_keys = [lga_renamer[lga] for lga in lga_keys]
+    dataset[admin.lga] = [lga.split('*')[-1] for lga in lga_keys]
+
+    # Each ward is matched only against the wards of the LGA it was matched to above (a few dozen names, not the whole
+    # state). A ward whose LGA was not found in the boundary is still matched against every ward.
+    wards_by_lga: dict[str, list[str]] = {}
+    for ward in boundary_wards:
+        wards_by_lga.setdefault(ward.rsplit('*', 1)[0], []).append(ward)
+
+    ward_keys = [f"{lga}*{ward}" for lga, ward in zip(lga_keys, dataset[admin.ward])]
+    ward_renamer = {
+        ward: compare_admin_data_ii(ward, wards_by_lga.get(ward.rsplit('*', 1)[0], boundary_wards))
+        for ward in dict.fromkeys(ward_keys)}
+
+    dataset[admin.ward] = [ward_renamer[ward].split('*')[-1] for ward in ward_keys]
 
     return dataset

@@ -23,3 +23,9 @@ class UUIDResponse:
 class UUIDResponses:
     response: list[UUIDResponse]
 
+
+@dataclass
+class GeneratedUUIDs:
+    uuids: list[UUID]
+    regenerated: int = 0  # how many candidates were thrown away (in the MLoS or already reserved) and replaced
+

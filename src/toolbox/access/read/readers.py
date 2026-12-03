@@ -13,6 +13,7 @@ from sqlalchemy import create_engine, text
 from pandas.errors import ParserError, ParserWarning
 
 from toolbox import input_notes
+from toolbox.csv_encoding import read_csv
 from toolbox.utils import Credential
 from toolbox.spatial_mgr import GeomColumns
 from toolbox.spatial_mgr import convert_to_geodata
@@ -109,10 +110,12 @@ class ReadTableData:
         return await run_in_threadpool(self._parse, content, extension, sheet_name)
 
     def _parse(self, content: Any, extension: str, sheet_name: str | int) -> pd.DataFrame | gpd.GeoDataFrame:
+        name = input_notes.display_name(self.file_path)
         try:
             if extension == 'csv':
                 logging.info('Reading CSV File')
-                data = pd.read_csv(content)
+                # Not pd.read_csv: a file saved as Windows-1252 (curly apostrophes from Excel) is read, with a warning.
+                data = read_csv(content, name=name)
 
             else:
                 logging.info('Reading Excel File')
@@ -126,9 +129,9 @@ class ReadTableData:
             logging.warning(f'Error: {e}. Attempting Alternate Solution...')
             if hasattr(content, 'seek'):
                 content.seek(0)  # the failed attempt already consumed the upload; read it again from the start
-            data = self.read_data_from_csv(content, self.has_coord) # noqa
+            data = self.read_data_from_csv(content, self.has_coord, name) # noqa
             # The tolerant read drops malformed rows without a word; say so (shown as a data warning).
-            input_notes.report_skipped_rows(content, len(data), input_notes.display_name(self.file_path))
+            input_notes.report_skipped_rows(content, len(data), name)
 
         if not self.has_coord:
             return data
@@ -137,11 +140,12 @@ class ReadTableData:
         return convert_to_geodata(data, geo_columns)
 
     @classmethod
-    def read_data_from_csv(cls, data: Any, is_tracks: bool):
+    def read_data_from_csv(cls, data: Any, is_tracks: bool, name: str | None = None):
         try:
             # Use pandas' optimized CSV reader with error handling
-            df = pd.read_csv(
+            df = read_csv(
                 data,
+                name=name,
                 on_bad_lines='skip', # or 'skip' depending on requirements
                 header=0,
                 low_memory=False
@@ -170,8 +174,11 @@ class ReadDBData(Reader):
         self.engine = create_engine(self.credential.connection_string)
         super().__init__(db_table)
 
-    def read_data(self, params: dict[str, Any]=None) -> pd.DataFrame | gpd.GeoDataFrame:
-        query = f'SELECT * FROM {self.db_table}'
+    def read_data(self, params: dict[str, Any]=None, columns: list[str] | None = None) -> pd.DataFrame | gpd.GeoDataFrame:
+        """`columns` limits the SELECT to those columns (all of them when omitted). They are names from our own code,
+        never user input; each is quoted as an identifier."""
+        selected = ", ".join('"' + column.replace('"', '""') + '"' for column in columns) if columns else '*'
+        query = f'SELECT {selected} FROM {self.db_table}'
         values = None
 
         if params:
@@ -188,7 +195,8 @@ class ReadDBData(Reader):
                     data.rename_geometry('geometry', inplace=True) if 'geom' in data.columns else None
 
                 else:
-                    data: pd.DataFrame = pd.read_sql(query, conn, params=values)
+                    # text() so the ':name' placeholders are bound here too (a plain string reached psycopg2 as-is).
+                    data: pd.DataFrame = pd.read_sql(text(query), conn, params=values)
 
                 if data.empty:
                     columns = ", ".join([col for col in params.keys()]) if params else ""

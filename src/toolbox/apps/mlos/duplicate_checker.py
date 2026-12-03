@@ -6,6 +6,7 @@ from toolbox.spatial_mgr import GeomColumns
 from toolbox.access.read_mgr import read_dataset
 from toolbox.mlos import detect_unique_admin_field, construct_new_unique
 from toolbox.mlos.validation.review import duplicate_deep_search_protocol
+from toolbox.dataops import duplicate_checker as duplicate_checks
 from toolbox.utils.offload import run_heavy
 from toolbox.utils.tempfiles import afile_response
 
@@ -57,17 +58,27 @@ async def search_for_duplicate_settlements(settlements_file: UploadFile, thresho
         settlement_data = ensure_source_column(settlement_data)
     def search(data):
         unique_code = detect_unique_admin_field(data)
-        if not unique_code:
+        built = not unique_code
+        if built:
             unique_code = 'unique_code'
             data = construct_new_unique(data, unique_code)
 
+        # Stops early, with a message that says what to fix, if the search would crash on this file (blank unique
+        # codes, no coordinate columns, a threshold outside 1-100); `report` also collects warnings for the
+        # X-Data-Warning header.
+        report = duplicate_checks.validate_input(data, unique_code, threshold=threshold, unique_code_built=built)
+        records_checked = len(data)
+
         geom = GeomColumns.get_geom_cols(data, True)
-        return duplicate_deep_search_protocol(data, unique_code, threshold, geom, 'mapping', cross_reference_source)
+        pairs = duplicate_deep_search_protocol(data, unique_code, threshold, geom, 'mapping', cross_reference_source)
+        duplicate_checks.check_output(report, pairs, records_checked)
+        return pairs, report
 
     # The fuzzy comparison of every settlement pair can run for minutes: keep it off the event loop.
-    settlement_data = await run_heavy(search, settlement_data)
+    settlement_data, report = await run_heavy(search, settlement_data)
 
     save_name = "Potential Duplicate Settlements"
 
-    return await afile_response(lambda path: settlement_data.to_csv(path, index=False), '.csv', 'text/csv', save_name)
+    return await afile_response(
+        lambda path: settlement_data.to_csv(path, index=False), '.csv', 'text/csv', save_name, headers=report.headers())
 

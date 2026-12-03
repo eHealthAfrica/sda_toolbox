@@ -65,6 +65,14 @@ def note_skipped_rows(source: str, skipped: int, lines: list[int]) -> None:
                         'lines': list(lines)[:EXAMPLE_LINES]})
 
 
+def note_encoding(source: str, encoding: str) -> None:
+    """A reader found `source` was not UTF-8 and read it as `encoding` instead."""
+    logger.warning('input note: %s is not UTF-8; read as %s', source, encoding)
+    current = _notes.get()
+    if current is not None:
+        current.append({'kind': 'encoding', 'source': source, 'encoding': encoding})
+
+
 def display_name(file_path: Any) -> str:
     """A file name safe to show: the upload's filename or the last part of a path."""
     name = getattr(file_path, 'filename', None) or str(file_path)

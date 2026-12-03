@@ -56,14 +56,17 @@ export function compareText(value: number | null, other: number | null, otherNam
   return `${Math.abs(diff).toLocaleString('en-US')} ${diff > 0 ? 'more' : 'fewer'} than the ${otherName}`
 }
 
-/** Name for the downloaded copy: the checkout's own name plus "_updated", so it never overwrites the original. */
+/**
+ * Name for the downloaded zip (the updated database and a CSV of the updated settlement table): the checkout's
+ * own name plus "_updated", so it never overwrites the original. Inside the zip the database keeps its own
+ * extension (the backend names it the same way).
+ */
 export function updatedCheckoutName(originalName: string): string {
   const trimmed = originalName.trim()
   const dot = trimmed.lastIndexOf('.')
   const hasExtension = dot > 0 && dot < trimmed.length - 1
   const base = hasExtension ? trimmed.slice(0, dot) : trimmed
-  const extension = hasExtension ? trimmed.slice(dot) : '.sqlite'
-  return `${base || 'checkout'}_updated${extension}`
+  return `${base || 'checkout'}_updated.zip`
 }
 
 export function formatBytes(bytes: number): string {

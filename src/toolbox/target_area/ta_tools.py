@@ -391,9 +391,11 @@ def fallback_grids(pending_voronoi: gpd.GeoDataFrame, start_id=1):
             continue
 
         values = {col: [row[col]] for col in voronoi_cols}
+        # The clip polygon must carry the same CRS as the cells, or geopandas warns "CRS mismatch" once per
+        # settlement (and anything that turns warnings into errors then fails the whole job).
         tmp_overlaps = gpd.overlay(
             _cells,
-            gpd.GeoDataFrame(geometry=[row.geometry]),
+            gpd.GeoDataFrame(geometry=[row.geometry], crs=pending_voronoi.crs),
             how="intersection"
         )
 
@@ -403,7 +405,15 @@ def fallback_grids(pending_voronoi: gpd.GeoDataFrame, start_id=1):
         tmp_overlaps['extent_type'] = row['type']
         grid_parts.append(tmp_overlaps)
 
-    default_grids = gpd.GeoDataFrame(pd.concat(grid_parts, ignore_index=True)) if grid_parts else gpd.GeoDataFrame()
+    if not grid_parts:
+        # No settlement produced a single grid cell (every box fell outside its own shape, or the shapes were
+        # empty). An empty result with the usual columns lets the caller report "no grids" instead of failing
+        # on `overlay` of a frame that has no geometry column.
+        logging.warning('Fallback grids produced no cells for any of the pending settlements')
+        return pending_voronoi.iloc[0:0].assign(
+            extent_type=pd.Series(dtype=object), area_sqm=pd.Series(dtype=float), rowid=pd.Series(dtype=int))
+
+    default_grids = gpd.GeoDataFrame(pd.concat(grid_parts, ignore_index=True))
     overlapping_grids = default_grids.overlay(pending_voronoi, how='intersection')
     overlapping_grids['area_sqm'] = overlapping_grids.area
     overlapping_grids = overlapping_grids.loc[overlapping_grids['area_sqm'] > int(CONFIG['AREA_LIMIT'])]

@@ -4,10 +4,10 @@ import shutil
 import sqlite3
 import logging
 import tempfile
-from datetime import date, datetime
 from uuid import UUID
-from dataclasses import dataclass, field
+from datetime import date, datetime
 from functools import cached_property
+from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
@@ -16,6 +16,7 @@ from fastapi import UploadFile, BackgroundTasks
 from starlette.concurrency import run_in_threadpool
 
 from toolbox.configs import CONFIG
+from toolbox.utils import atimer
 from toolbox.access.read_mgr import read_dataset
 from toolbox.access import ReadDBData
 from toolbox.exceptions import InvalidInputError
@@ -481,6 +482,7 @@ async def update_takeoff_checkout(checkout: UploadFile, new_takeoff: gpd.GeoData
 class CheckoutSyncResult:
     """The updated database and the numbers the Checkout page shows (served in the X-Checkout-Summary header)."""
     path: str
+    settlements: pd.DataFrame
     summary: dict[str, int | None]
 
 
@@ -494,6 +496,7 @@ def count_takeoff_points(mlos: pd.DataFrame) -> int | None:
     return None
 
 
+@atimer(display=True, title='Synchronize Checkout')
 async def synchronize_checkout_datasets(
         settlements: pd.DataFrame, checkout_datasets: Checkout, new_takeoff_points: gpd.GeoDataFrame,
         background_tasks: BackgroundTasks | None = None) -> CheckoutSyncResult:
@@ -532,24 +535,29 @@ async def synchronize_checkout_datasets(
     updated_db_data = populate_editors(updated_db_data, states)
     changed_records, new_records = get_updated_records(db_settlement, updated_db_data)
     path, counts = await apply_mlos_checkout(
-        checkout=checkout_datasets, updated_db_data=changed_records, new_records=new_records,
+        checkout=checkout_datasets, updated_db_data=updated_db_data, new_records=new_records,
         drop_ids=drop_uuids, background_tasks=background_tasks, with_totals=True)
-    return CheckoutSyncResult(path=path, summary={
-        'updated': counts['updated'],
-        'added': counts['inserted'],
-        'removed': counts['deleted'],
-        'settlements_mlos': mlos_settlements,
-        'settlements_checkout': len(db_settlement),
-        'settlements_after': counts.get('settlements_after'),
-        'takeoff_mlos': count_takeoff_points(updated_mlos),
-        'takeoff_checkout': counts.get('takeoff_checkout'),
-    })
+
+    return CheckoutSyncResult(
+        path=path,
+        settlements=updated_db_data,
+        summary={
+            'updated': counts['updated'],
+            'added': counts['inserted'],
+            'removed': counts['deleted'],
+            'settlements_mlos': mlos_settlements,
+            'settlements_checkout': len(db_settlement),
+            'settlements_after': counts.get('settlements_after'),
+            'takeoff_mlos': count_takeoff_points(updated_mlos),
+            'takeoff_checkout': counts.get('takeoff_checkout'),
+        }
+    )
 
 
 
 if __name__ == '__main__':
     import asyncio
-    db = "C:\\Workspace\\MLoS\\PLANFELD\\ke_mlos_checkout_06102026 - Copy.sqlite"
+    db = "C:\\Users\\enyinnaya.nwaiwu\\Downloads\\ke_mlos_checkout_06102026 - Copy.sqlite"
     mlos = pd.read_csv(r"C:\\Workspace\\MLoS\\validation\\V13\\Kebbi_MLoS_v13.0.csv")
     # db_settlement = asyncio.run(read_dataset(db, True, data_config['db_settlements']))
     # db_takeoff = asyncio.run(read_dataset(db, True, data_config['db_takeoff_points']))

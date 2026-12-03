@@ -29,3 +29,13 @@ export interface ParsedUuidBatch {
   invalid: InvalidUuidEntry[]
   duplicateCount: number
 }
+
+// GET /uuid_generate — mirrors GeneratedUUIDs in access_models.py. `regenerated` is how many candidates were
+// already taken (in the MLoS or reserved) and replaced with fresh ones.
+export interface GeneratedUuids {
+  uuids: string[]
+  regenerated: number
+}
+
+// Matches MAX_GENERATE in toolbox/apps/db_access/uuid_checker.py.
+export const MAX_GENERATE_UUIDS = 10_000

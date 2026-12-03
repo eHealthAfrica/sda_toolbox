@@ -1,0 +1,12 @@
+// The Admin page's tabs, in display order. App.tsx keeps the selected tab in its own state so other pages
+// can open Admin on a given tab (the reliability card on Admin → Dashboard does).
+export type AdminTab = 'dashboard' | 'reliability' | 'jobs' | 'canary' | 'limits' | 'uuid'
+
+export const ADMIN_TABS: { key: AdminTab; label: string }[] = [
+  { key: 'dashboard', label: 'Dashboard' },
+  { key: 'reliability', label: 'Reliability' },
+  { key: 'jobs', label: 'Jobs & incidents' },
+  { key: 'canary', label: 'Canary & alerts' },
+  { key: 'limits', label: 'Limits & health' },
+  { key: 'uuid', label: 'UUID cache' },
+]

@@ -5,13 +5,14 @@ from datetime import datetime
 from typing import Any, Optional
 
 import geopandas as gpd
-from fastapi.responses import StreamingResponse
 from fastapi import APIRouter, BackgroundTasks, UploadFile, Query
 
 from toolbox.utils import atimer
 from toolbox.utils.offload import run_heavy
+from toolbox.utils.streaming import buffer_response
 from toolbox.configs import CONFIG
 from toolbox.access import ReadDBData
+from toolbox.dataops import tracks as track_checks
 from toolbox.spatial_mgr import SpatialOps
 from toolbox.models import State, Extensions
 from toolbox.tracks_manager.tr import read_tracks
@@ -42,8 +43,11 @@ def cleanup_files(temp_dir_object: Any):
 
 
 
-def clip_and_package(tracks: gpd.GeoDataFrame, states: list[State] | None) -> io.BytesIO:
-    """Clip the tracks to the chosen states and serialise them to an in-memory GeoPackage (CPU and IO heavy)."""
+def clip_and_package(tracks: gpd.GeoDataFrame, states: list[State] | None) -> tuple[io.BytesIO, dict[str, int]]:
+    """Clip the tracks to the chosen states and serialise them to an in-memory GeoPackage (CPU and IO heavy).
+
+    Returns the GeoPackage and how many tracks it was given (`read`) and kept inside the states (`clipped`)."""
+    counts = {'read': len(tracks), 'clipped': len(tracks)}
     if states:
         state_names = [state.value for state in states]
         state_boundary_table = CONFIG['DATASETS']['state_boundary']
@@ -52,6 +56,7 @@ def clip_and_package(tracks: gpd.GeoDataFrame, states: list[State] | None) -> io
         if tracks.empty:
             raise NoRecordsFound('No Records', f'No Tracks Fall within {", ".join(state_names)}')
 
+        counts['clipped'] = len(tracks)
         tracks = tracks.sjoin(state_boundary[['geometry', 'statename']], how='left', predicate='intersects')
         print(f"Tracks Count Within Selected {len(state_names)} States: {len(tracks):,}")
 
@@ -59,7 +64,7 @@ def clip_and_package(tracks: gpd.GeoDataFrame, states: list[State] | None) -> io
     buffer = io.BytesIO()
     tracks.to_file(buffer, driver="GPKG", layer='tracks', engine="pyogrio")
     buffer.seek(0)
-    return buffer
+    return buffer, counts
 
 
 @atimer(title="Combine Tracks")
@@ -95,13 +100,19 @@ async def combine_tracks(
             apply_filter=remove_invalid_tracks
         )
 
-        buffer = await run_heavy(clip_and_package, tracks, states)
+        # An empty file, or one that cannot be clipped, is refused here with a message that says what to fix; the
+        # rest (most points left out, hardly any in the chosen states) is carried as a warning in the response.
+        report = await run_heavy(track_checks.validate_input, tracks, states, remove_invalid_tracks)
+        buffer, counts = await run_heavy(clip_and_package, tracks, states)
+        track_checks.check_output(report, counts, states)
 
         timestamp = datetime.now().strftime("%Y_%m_%d__%H_%M_%S")
-        return StreamingResponse(
+        # buffer_response, not StreamingResponse(buffer): the latter walks the binary file line by line and takes
+        # minutes to hand over a large GeoPackage that is already finished (see toolbox/utils/streaming.py).
+        return buffer_response(
             buffer,
-            media_type="application/geopackage+sqlite3",
-            headers={"Content-Disposition": f"attachment; filename=compiled_tracks_{timestamp}.gpkg"}
+            "application/geopackage+sqlite3",
+            {"Content-Disposition": f"attachment; filename=compiled_tracks_{timestamp}.gpkg", **report.headers()},
         )
 
     except Exception as e:

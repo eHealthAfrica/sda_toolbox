@@ -79,11 +79,11 @@ async def merge_dip_and_maps(
 
 
 @router.post("/dip/validator", tags=["Microplan"])
-async def validate_microplan(settlements_file: UploadFile = File(...), team_allocation_file: UploadFile = Form(...)):
+async def validate_microplan(settlements_file: UploadFile = File(...), team_allocation_file: UploadFile = Form(None)):
     """
     Validate the Microplan Daily Implementation Plan based on the Day of Activity and Team Allocation.<br>
     Checks include:
-        1. Assigned teams is not less than allocated teams
+        1. Assigned teams is not less than allocated team
         2. Each Team is working for the 4-day duration of the activity
         3. Any Missing teams
 

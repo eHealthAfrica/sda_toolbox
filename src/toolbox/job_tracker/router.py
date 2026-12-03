@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
-from toolbox.job_tracker import health, joblog, report
+from toolbox.job_tracker import alerts, health, joblog, report
 from toolbox.utils.upload_limit import max_upload_bytes
 from toolbox.job_tracker.incidents import IncidentError
 from toolbox.job_tracker.store import (
@@ -161,6 +161,13 @@ def incidents_patch(incident_id: str, body: IncidentPatchBody) -> dict:
         return patch_incident(incident_id, body.model_dump(exclude_unset=True))
     except IncidentError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+
+@router.get('/alerts', tags=['Reliability'])
+def alerts_recent(limit: int = Query(50, ge=1, le=200)) -> dict:
+    """Which alert channels are set up (true/false only, never the webhook URL or addresses) and the newest
+    alerts that were delivered. Read-only: the rules and channels are configured in the server's environment."""
+    return {'channels': alerts.channels_configured(), 'recent': alerts.recent_alerts(limit)}
 
 
 @router.get('/health', tags=['Health'])

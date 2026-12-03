@@ -12,9 +12,9 @@ from toolbox.job_tracker.classify import is_counted
 # Definitions (from the Reliability backend spec):
 #   success rate  = completed / (completed + counted failures), over the
 #                   chosen window, user jobs only unless include_canary.
-#   counted       = failure categories code_error, resource, dependency,
-#                   interrupted. user_input and data_contract are reported
-#                   but excluded (SLO_EXCLUDED_CATEGORIES changes that).
+#   counted       = failure categories code_error, resource, dependency.
+#                   interrupted (a restart), user_input and data_contract are
+#                   reported but excluded (SLO_EXCLUDED_CATEGORIES changes that).
 #   MTTR          = mean of (resolved_at - opened_at) over incidents
 #                   resolved inside the window, shown with median and p90.
 #   window        = the last N whole UTC calendar days including today, so

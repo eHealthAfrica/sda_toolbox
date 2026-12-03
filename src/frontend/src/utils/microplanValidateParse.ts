@@ -31,21 +31,31 @@ function findSheetName(workbook: XLSX.WorkBook, keyword: string, exclude: string
 // ever drift from the current "Dip" / "Ward Review" / "Team Review" —
 // exactly what happened with the sample DIP_Review.xlsx reviewed during
 // design, which used "DIP" / "Ward" / "Team" instead.
-function resolveThreeSheets(workbook: XLSX.WorkBook): { dip: string; ward: string; team: string } {
-  const ward = findSheetName(workbook, 'ward')
+//
+// The team allocation file is optional. Without one there is nothing to check wards against, so the response may
+// come back with only the Dip and Team Review sheets (`ward` is then null) — or with all three; either is read.
+function resolveSheets(
+  workbook: XLSX.WorkBook,
+  allocationProvided: boolean,
+): { dip: string; ward: string | null; team: string } {
+  const ward = findSheetName(workbook, 'ward') ?? null
   const team = findSheetName(workbook, 'team')
   const dip = findSheetName(workbook, 'dip') ?? workbook.SheetNames.find((n) => n !== ward && n !== team)
 
-  if (dip && ward && team && dip !== ward && dip !== team && ward !== team) {
+  const distinct = !!dip && !!team && dip !== team && (ward === null || (dip !== ward && team !== ward))
+  if (dip && team && distinct && (ward !== null || !allocationProvided)) {
     return { dip, ward, team }
   }
 
-  if (workbook.SheetNames.length !== 3) {
-    throw new Error(
-      `Expected 3 review sheets (Dip / Ward Review / Team Review) in the response, found ${workbook.SheetNames.length}: ${workbook.SheetNames.join(', ')}`,
-    )
+  if (workbook.SheetNames.length === 3) {
+    return { dip: workbook.SheetNames[0], ward: workbook.SheetNames[1], team: workbook.SheetNames[2] }
   }
-  return { dip: workbook.SheetNames[0], ward: workbook.SheetNames[1], team: workbook.SheetNames[2] }
+  if (!allocationProvided && workbook.SheetNames.length === 2) {
+    return { dip: workbook.SheetNames[0], ward: null, team: workbook.SheetNames[1] }
+  }
+  throw new Error(
+    `Expected the review sheets (Dip / ${allocationProvided ? 'Ward Review / ' : ''}Team Review) in the response, found ${workbook.SheetNames.length}: ${workbook.SheetNames.join(', ')}`,
+  )
 }
 
 function col(row: Record<string, unknown>, ...candidates: string[]): unknown {
@@ -122,6 +132,7 @@ export async function countRawSettlementRows(file: File): Promise<number> {
 export async function parseValidateDipResponse(
   responseBlob: Blob,
   rawSettlementsFile: File,
+  allocationProvided = true,
 ): Promise<ValidateDipAnalysis> {
   const [rawSettlementRows, buffer] = await Promise.all([
     countRawSettlementRows(rawSettlementsFile),
@@ -129,10 +140,12 @@ export async function parseValidateDipResponse(
   ])
 
   const workbook = XLSX.read(buffer, { type: 'array' })
-  const { dip: dipSheetName, ward: wardSheetName, team: teamSheetName } = resolveThreeSheets(workbook)
+  const { dip: dipSheetName, ward: wardSheetName, team: teamSheetName } = resolveSheets(workbook, allocationProvided)
 
   const dipRaw = XLSX.utils.sheet_to_json(workbook.Sheets[dipSheetName]) as Record<string, unknown>[]
-  const wardRaw = XLSX.utils.sheet_to_json(workbook.Sheets[wardSheetName]) as Record<string, unknown>[]
+  const wardRaw = wardSheetName
+    ? (XLSX.utils.sheet_to_json(workbook.Sheets[wardSheetName]) as Record<string, unknown>[])
+    : []
   const teamRaw = XLSX.utils.sheet_to_json(workbook.Sheets[teamSheetName]) as Record<string, unknown>[]
 
   const dipRows: DipReviewRow[] = dipRaw.map((r) => ({
@@ -177,9 +190,11 @@ export async function parseValidateDipResponse(
   const wardsMatched = wardReviews.filter((w) => w.teamAllocation !== null).length
   const wardsUnmatched = wardReviews.length - wardsMatched
 
-  const lgaSet = new Set(wardReviews.map((w) => w.lga))
-  const wardPairSet = new Set(wardReviews.map((w) => `${w.lga}|${w.ward}`))
-  const wardNameOnlySet = new Set(wardReviews.map((w) => w.ward))
+  // The Ward Review sheet lists every ward; without it the wards are read off the DIP rows instead.
+  const wardSource = wardReviews.length > 0 ? wardReviews : dipRows
+  const lgaSet = new Set(wardSource.map((w) => w.lga))
+  const wardPairSet = new Set(wardSource.map((w) => `${w.lga}|${w.ward}`))
+  const wardNameOnlySet = new Set(wardSource.map((w) => w.ward))
 
   // --- headline findings -------------------------------------------------
   const shortfallWards = wardReviews.filter((w) => w.teamCountValidation !== null)
@@ -221,6 +236,7 @@ export async function parseValidateDipResponse(
     .sort((a, b) => b.teams - a.teams)
 
   return {
+    allocationProvided,
     dipRows,
     wardReviews,
     teamReviews,

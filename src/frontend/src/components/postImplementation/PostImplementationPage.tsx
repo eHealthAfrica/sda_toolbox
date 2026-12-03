@@ -1,12 +1,10 @@
 import { useMemo, useState } from 'react'
 import { submitPostImplementationReport, ApiError } from '../../api/client'
 import type { PostImplementationFormInput, PostReport } from '../../types/postImplementation'
-import { countReportsByState, uniqueLgasForState, uniqueStates } from '../../utils/postImplementationAggregate'
-import { CATEGORICAL_PALETTE } from '../../utils/colors'
+import { uniqueLgasForState, uniqueStates } from '../../utils/postImplementationAggregate'
 import { useJobTracker } from '../../state/jobTracker'
 import PostImplementationForm from './PostImplementationForm'
 import PostImplementationSummaryCards from './PostImplementationSummaryCards'
-import ChartCountByStateChart from './ChartCountByStateChart'
 import PostImplementationChartTable from './PostImplementationChartTable'
 import PostImplementationGallery from './PostImplementationGallery'
 import TabbedPanel from '../common/TabbedPanel'
@@ -59,16 +57,10 @@ export default function PostImplementationPage() {
   const allReports = reports ?? []
   const summaryReports = useMemo(() => allReports.filter((r) => r.level === 'lga'), [allReports])
   const breakdownReports = useMemo(() => allReports.filter((r) => r.level === 'ward'), [allReports])
-  const summaryCountByState = useMemo(() => countReportsByState(allReports, 'lga'), [allReports])
-  const breakdownCountByState = useMemo(() => countReportsByState(allReports, 'ward'), [allReports])
   const stateOptions = useMemo(() => uniqueStates(allReports), [allReports])
   const lgaOptions = useMemo(() => uniqueLgasForState(allReports, filterState), [allReports, filterState])
   const totalLgas = useMemo(() => new Set(allReports.map((r) => `${r.state}__${r.lga}`)).size, [allReports])
 
-  function handleSelectState(state: string) {
-    setFilterState((prev) => (prev === state ? null : state))
-    setFilterLga(null)
-  }
   function handleFilterStateChange(state: string | null) {
     setFilterState(state)
     setFilterLga(null)
@@ -153,23 +145,6 @@ export default function PostImplementationPage() {
             totalSummaryCharts={summaryReports.length}
             totalBreakdownCharts={breakdownReports.length}
           />
-
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 16, marginBottom: 24 }}>
-            <ChartCountByStateChart
-              data={summaryCountByState}
-              title="LGA Summary charts generated, by state"
-              color={CATEGORICAL_PALETTE[0]}
-              emptyMessage="No summary charts found in the response."
-              onSelectState={handleSelectState}
-            />
-            <ChartCountByStateChart
-              data={breakdownCountByState}
-              title="Ward Breakdown charts generated, by state"
-              color={CATEGORICAL_PALETTE[4]}
-              emptyMessage="No breakdown charts found in the response."
-              onSelectState={handleSelectState}
-            />
-          </div>
 
           <TabbedPanel tabs={tabs} activeKey={activeTab} onChange={(key) => setActiveTab(key as 'summary' | 'breakdown')} />
 

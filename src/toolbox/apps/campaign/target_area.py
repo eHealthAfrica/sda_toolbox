@@ -13,6 +13,8 @@ from toolbox.utils.offload import run_heavy
 from toolbox.target_area.v1.generate import generate_settlement_target_area, TADatasets, Identifier
 from toolbox.target_area.run_summary import SUMMARY_HEADER, summary_header_value
 from toolbox.target_area.buffer_target_area import generate_buffer_target_area
+from toolbox.dataops import target_area as ta_checks
+from toolbox.dataops.checks import Report
 
 router = APIRouter()
 logger = logger(log_name='Generate Target Area')
@@ -74,6 +76,7 @@ async def generate_target_area(mlos_file: UploadFile, identifier: Identifier = F
         headers={
             "Content-Disposition": f'attachment; filename="target_area_datasets.zip"',
             SUMMARY_HEADER: summary,
+            **(getattr(target_area_datasets, 'report', None) or Report('target_area')).headers(),
         }
     )
 
@@ -106,7 +109,13 @@ async def generate_buffer_based_ta(planned_settlement_list: UploadFile, buffer_d
 
     datasets = await read_mgr.read_dataset(planned_settlement_list, is_spatial=True)
 
+    # Stops early, with a message that says what to fix, if nothing can be drawn from this list; `report` also
+    # collects warnings for the X-Data-Warning header.
+    report = await run_heavy(ta_checks.validate_buffer_input, datasets)
+    rows_expected = await run_heavy(ta_checks.usable_rows, datasets)
+
     buffer_voronoi, buffer_grids = await generate_buffer_target_area(datasets, buffer_distance)
+    ta_checks.check_buffer_output(report, buffer_voronoi, buffer_grids, rows_expected=rows_expected)
 
     def build_archive() -> io.BytesIO:
         archive = io.BytesIO()
@@ -123,5 +132,5 @@ async def generate_buffer_based_ta(planned_settlement_list: UploadFile, buffer_d
     return StreamingResponse(
         buffer,
         media_type="application/x-zip-compressed",
-        headers={"Content-Disposition": f'attachment; filename="buffer_target_area_datasets.zip"'}
+        headers={"Content-Disposition": f'attachment; filename="buffer_target_area_datasets.zip"', **report.headers()}
     )

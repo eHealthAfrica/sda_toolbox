@@ -63,19 +63,23 @@ def sort_matches(data: list[Iterable], idx: int):
 
 
 def find_column(data: pd.DataFrame, col_name: str, error: Literal['ignore', 'raise']='raise'):
-    columns: list[str] = [col for col in data.columns]
+    # Only text headers can be matched (a None or numeric label made the fuzzy matcher fail), and so can only a text name.
+    columns: list[str] = [col for col in data.columns if isinstance(col, str)]
     try:
         threshold: int = CONFIG['THRESHOLDS']['OVERALL']
     except KeyError as e:
         raise MissingConfiguration('Missing config info', f'{e}')
 
-    matches: list[tuple[str, float]] | tuple[str, float] = process.extractBests(col_name, columns, score_cutoff=90)
+    matches: list[tuple[str, float]] | tuple[str, float] = (
+        process.extractBests(col_name, columns, score_cutoff=90) if isinstance(col_name, str) else [])
 
     if len(matches) < 1 and error == 'raise':
         raise NotFoundError('Missing column', f"{col_name} not found in MLoS data")
 
     if len(matches) < 1 and error == 'ignore':
-        data.insert(loc=len(columns), column=col_name, value=np.nan)
+        if not isinstance(col_name, str):
+            return None          # nothing to add: a column labelled None would break every later lookup
+        data.insert(loc=len(data.columns), column=col_name, value=np.nan)
         return None
 
     if isinstance(matches, tuple):

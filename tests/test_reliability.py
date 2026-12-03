@@ -165,10 +165,8 @@ class Migration(unittest.TestCase):
         # the row that was 'active' at start-up
         self.assertEqual(by_id['l6']['status'], 'failed')
         self.assertEqual(by_id['l6']['error_category'], 'interrupted')
-        # ...and it opened an incident for h2h
-        inc = AFTER_STARTUP['incidents']
-        self.assertEqual(len(inc), 1)
-        self.assertEqual(inc[0]['status'], 'open')
+        # ...but a restart is excluded from the success rate, so it opens no incident
+        self.assertEqual(AFTER_STARTUP['incidents'], [])
 
     def test_indexes_exist_and_init_is_idempotent(self):
         store.init_db()
@@ -213,13 +211,16 @@ class Classify(unittest.TestCase):
 
     def test_counted_and_env_override(self):
         self.assertTrue(classify.is_counted('code_error'))
-        self.assertTrue(classify.is_counted('interrupted'))
+        self.assertFalse(classify.is_counted('interrupted'), 'a restart is not a failure of the tool')
         self.assertFalse(classify.is_counted('user_input'))
         self.assertFalse(classify.is_counted('data_contract'))
+        self.assertTrue(classify.is_counted('resource'))
+        self.assertTrue(classify.is_counted('dependency'))
         self.assertTrue(classify.is_counted(None))
         os.environ['SLO_EXCLUDED_CATEGORIES'] = 'user_input'
         try:
             self.assertTrue(classify.is_counted('data_contract'))
+            self.assertTrue(classify.is_counted('interrupted'), 'the env var can bring restarts back into the rate')
             self.assertFalse(classify.is_counted('user_input'))
         finally:
             os.environ.pop('SLO_EXCLUDED_CATEGORIES')
@@ -565,6 +566,27 @@ class IncidentLifecycle(unittest.TestCase):
         finally:
             os.environ.pop('SLO_EXCLUDED_CATEGORIES')
 
+    def test_a_restart_opens_no_incident(self):
+        finish(start(), 'failed', 'interrupted', 'Interrupted')
+        self.assertEqual(rows('SELECT * FROM incidents'), [])
+
+    def test_a_restart_neither_extends_nor_blocks_the_auto_resolve(self):
+        finish(start(), 'failed', 'code_error', 'E')
+        finish(start(), 'failed', 'interrupted', 'Interrupted')
+        self.assertEqual(rows('SELECT failure_count FROM incidents')[0]['failure_count'], 1)
+        finish(start(), 'completed')
+        finish(start(), 'failed', 'interrupted', 'Interrupted')   # looked past, like a bad upload
+        finish(start(), 'completed')
+        self.assertEqual(rows('SELECT status FROM incidents')[0]['status'], 'resolved')
+
+    def test_the_env_var_can_make_restarts_open_incidents_again(self):
+        os.environ['SLO_EXCLUDED_CATEGORIES'] = 'user_input,data_contract'
+        try:
+            finish(start(), 'failed', 'interrupted', 'Interrupted')
+            self.assertEqual(len(rows('SELECT * FROM incidents')), 1)
+        finally:
+            os.environ.pop('SLO_EXCLUDED_CATEGORIES')
+
 
 class IncidentPatching(unittest.TestCase):
     def setUp(self):
@@ -681,6 +703,19 @@ class Stats(unittest.TestCase):
         # percentiles of completed durations 1000..8000 (nearest rank)
         self.assertEqual(o['p50_ms'], 4000)
         self.assertEqual(o['p95_ms'], 8000)
+
+    def test_interrupted_jobs_are_reported_but_not_counted(self):
+        for i in range(9):
+            add_job(status='completed', started=self.day(1, 8 + i % 3))
+        add_job(status='failed', category='code_error', started=self.day(1), error_type='ValueError', tb='h1')
+        for _ in range(4):
+            add_job(status='failed', category='interrupted', started=self.day(2), error_type='Interrupted')
+        out = self.compute(window='30d')
+        o = out['overall']
+        self.assertEqual((o['total'], o['completed'], o['failed_counted'], o['failed_excluded']), (14, 9, 1, 4))
+        self.assertAlmostEqual(o['success_rate'], 0.9, places=5)    # 9 / (9 + 1); the restarts are not in it
+        self.assertIn({'category': 'interrupted', 'count': 4, 'counted': False}, out['by_category'])
+        self.assertEqual([c['error_type'] for c in out['top_causes']], ['ValueError'])
 
     def test_window_boundary_and_active_jobs(self):
         add_job(status='completed', started=self.day(6))      # inside 7d (oldest included day)
@@ -1012,11 +1047,33 @@ class RouterFunctions(unittest.TestCase):
         self.assertEqual(table, {
             ('GET', '/jobs/summary'), ('GET', '/jobs/stats'), ('GET', '/jobs'), ('GET', '/incidents'),
             ('PATCH', '/incidents/{incident_id}'), ('GET', '/health'), ('GET', '/ready'),
-            ('GET', '/jobs/{job_id}/logs'), ('GET', '/upload-limit'), ('GET', '/jobs/report')})
+            ('GET', '/jobs/{job_id}/logs'), ('GET', '/upload-limit'), ('GET', '/jobs/report'), ('GET', '/alerts')})
         from toolbox.job_tracker.middleware import TOOL_ENDPOINTS
         tracked_paths = {path for (_, path) in TOOL_ENDPOINTS}
         for _, path in table:
             self.assertNotIn(path, tracked_paths)
+
+    def test_alerts_route_lists_channels_and_delivered_alerts(self):
+        old_env = {k: os.environ.get(k) for k in ('ALERT_WEBHOOK_URL', 'ALERT_EMAIL_TO', 'SMTP_HOST')}
+        os.environ['ALERT_WEBHOOK_URL'] = 'https://hooks.example.test/secret-token'
+        os.environ.pop('ALERT_EMAIL_TO', None)
+        self.addCleanup(lambda: [os.environ.__setitem__(k, v) if v is not None else os.environ.pop(k, None)
+                                 for k, v in old_env.items()])
+        now = datetime.now(UTC)
+        rows = [('A1', 'h2h', 'k1', 'sev3', now - timedelta(hours=2), 'webhook', 'H2H failed'),
+                ('A2', 'h2h', 'k2', 'sev2', now - timedelta(hours=1), '', 'never delivered'),
+                ('A3', '', 'k3', 'sev2', now, 'webhook,email', 'Success rate below target')]
+        with store.connect() as conn:
+            conn.execute('DELETE FROM alerts_sent')
+            for rule, tool, key, sev, at, channels, summary in rows:
+                conn.execute('INSERT INTO alerts_sent (rule, tool, key, severity, sent_at, channels, summary) '
+                             'VALUES (?, ?, ?, ?, ?, ?, ?)', (rule, tool, key, sev, at.isoformat(), channels, summary))
+        out = self.r.alerts_recent(limit=10)
+        self.assertEqual(out['channels'], {'webhook': True, 'email': False})
+        self.assertEqual([a['summary'] for a in out['recent']], ['Success rate below target', 'H2H failed'])
+        self.assertEqual(out['recent'][0]['channels'], ['webhook', 'email'])
+        self.assertNotIn('secret-token', json.dumps(out))  # configured, never revealed
+        self.assertEqual(len(self.r.alerts_recent(limit=1)['recent']), 1)
 
     def test_stats_and_jobs(self):
         add_job(started=datetime.now(UTC))
@@ -1101,9 +1158,12 @@ class ReportEndpoint(unittest.TestCase):
         self.assertIn('sda_toolbox_reliability_30d_', disposition)
         self.assertTrue(disposition.endswith('.pdf"'))
         pages, text = self._text(resp.body)
-        self.assertGreaterEqual(pages, 8)
+        # cover, 4 story slides, technical detail, one tools table: a short deck, not a stack of tables
+        self.assertEqual(pages, 7)
         self.assertIn('Reliability Report', text)
         self.assertIn('Last 30 days', text)
+        self.assertIn('The short version', text)
+        self.assertIn('What we did, and what is next', text)
         self.assertIn('H2H Validation', text)
 
     def test_window_decides_what_is_in_the_report(self):
@@ -1125,8 +1185,10 @@ class ReportEndpoint(unittest.TestCase):
     def test_empty_database_still_gives_a_report(self):
         resp = self.r.jobs_report(window='30d')
         pages, text = self._text(resp.body)
-        self.assertGreaterEqual(pages, 7)
+        self.assertEqual(pages, 7)
         self.assertIn('no success rate to report', text.replace('\n', ' '))
+        self.assertIn('No jobs ran in this window', text.replace('\n', ' '))
+        self.assertIn('All clear', text)
         self.assertIn('No incidents were opened or resolved', text.replace('\n', ' '))
 
     def test_a_broken_readiness_probe_does_not_break_the_report(self):
@@ -1163,7 +1225,8 @@ class ReportEndpoint(unittest.TestCase):
         pages, text = self._text(pdf)
         self.assertEqual(text.count('Reliability by tool, worst first'), 3)  # 25 tools / 11 per page
         self.assertIn('brand new kind', text)
-        self.assertGreaterEqual(pages, 10)
+        self.assertEqual(pages, 9)  # cover + 4 story + technical + 3 table pages
+        self.assertEqual(text.count('Where to focus'), 1)  # worst tools only on the story slide, not all 25
 
     def test_helpers_match_the_page_formatting(self):
         from toolbox.job_tracker import report
@@ -1177,6 +1240,87 @@ class ReportEndpoint(unittest.TestCase):
         overall = {'success_rate': 0.90}
         self.assertIn('missed its 95% target by 5.0 points', report.verdict(overall, 0.95, 30))
         self.assertIn('met its 95% target', report.verdict({'success_rate': 0.96}, 0.95, 30))
+
+    def _story_stats(self):
+        now = datetime.now(UTC)
+        day = lambda n, rate: {'date': (now - timedelta(days=n)).date().isoformat(), 'success_rate': rate}
+        return {'window': {'from': now.isoformat(), 'to': now.isoformat(), 'days': 30},
+                'target': {'success_rate': 0.95},
+                'overall': {'total': 100, 'completed': 90, 'failed_counted': 8, 'failed_excluded': 2,
+                            'success_rate': 0.918, 'mttr_seconds': 5400, 'resolved_incidents': 1, 'open_incidents': 2},
+                'by_tool': [
+                    {'tool': 'h2h', 'label': 'H2H', 'total': 40, 'failed_counted': 6, 'success_rate': 0.85, 'p95_ms': 1200, 'last_failure_at': None, 'open_incident_id': 'i1'},
+                    {'tool': 'reach', 'label': 'REACH', 'total': 40, 'failed_counted': 0, 'success_rate': 1.0, 'p95_ms': 1200, 'last_failure_at': None, 'open_incident_id': None},
+                    {'tool': 'dip', 'label': 'DIP', 'total': 20, 'failed_counted': 2, 'success_rate': 0.9, 'p95_ms': 1200, 'last_failure_at': None, 'open_incident_id': None},
+                    {'tool': 'idle', 'label': 'Idle', 'total': 0, 'failed_counted': 0, 'success_rate': None, 'p95_ms': 1200, 'last_failure_at': None, 'open_incident_id': 'i2'}],
+                'by_category': [{'category': 'code_error', 'count': 6, 'counted': True},
+                                {'category': 'resource', 'count': 2, 'counted': True},
+                                {'category': 'user_input', 'count': 2, 'counted': False}],
+                'daily': [day(3, 1.0), day(2, 0.8), day(1, None), day(0, 0.97)],
+                'top_causes': [{'tool': 'h2h', 'category': 'code_error', 'count': 5, 'error_type': 'KeyError',
+                                'sample': "KeyError: 'ward_code'", 'last_seen': now.isoformat()},
+                               {'tool': 'h2h', 'category': 'resource', 'count': 1, 'error_type': 'MemoryError',
+                                'sample': 'out of memory', 'last_seen': now.isoformat()}]}
+
+    def test_story_helpers_say_it_in_plain_words(self):
+        from toolbox.job_tracker import report
+        stats = self._story_stats()
+        story = ' '.join(report.story_lines(stats))
+        self.assertIn('100 jobs ran and 90 finished successfully', story)
+        self.assertIn('Most (75%) were caused by a bug in the toolbox', story)
+        self.assertIn('1 of 3 days fell below the target', story)
+        self.assertIn('2 of 3 tools were under the target, led by H2H', story)
+        self.assertIn('1 incident fixed and 2 still open', story)
+        self.assertIn('Most failures (75%) were caused by a bug', report.cause_takeaway(stats))
+        self.assertIn('lowest was', report.trend_takeaway(stats))
+        # worst first; a tool with no rate shows up only because of its open incident
+        self.assertEqual([t['tool'] for t in report.attention_tools(stats)], ['h2h', 'dip', 'idle'])
+        self.assertEqual(report.plain_label('brand_new_kind'), 'brand new kind')
+        pdf = report.build_report_pdf(stats, [], [], None)
+        self.assertTrue(pdf.startswith(b'%PDF'))
+
+    def test_incident_slide_lists_fixed_and_open_work(self):
+        from toolbox.job_tracker import report
+        now = datetime.now(UTC)
+        incidents = [
+            {'id': 'i1', 'tool': 'h2h', 'title': 'H2H keeps failing on ward_code', 'status': 'open', 'severity': 'sev1',
+             'age_seconds': 7200, 'duration_seconds': None, 'resolution': None, 'resolved_at': None},
+            {'id': 'i2', 'tool': 'reach', 'title': 'REACH ran out of memory', 'status': 'resolved', 'severity': 'sev2',
+             'age_seconds': None, 'duration_seconds': 5400, 'resolution': 'Raised the memory limit.',
+             'resolved_at': now.isoformat()}]
+        self.assertEqual(report.actions_takeaway(incidents),
+                         '1 incident fixed and 1 still open. The oldest open one has been open for 2h.')
+        stats = self._story_stats()
+        _, text = self._text(report.build_report_pdf(stats, incidents, [], None))
+        flat = text.replace('\n', ' ')
+        self.assertIn('Raised the memory limit', flat)
+        self.assertIn('H2H keeps failing', flat)
+        self.assertIn('High priority', flat)
+
+
+class UuidCacheStats(unittest.TestCase):
+    """GET /uuid_cache reads the reservation table the Admin page offers to clear."""
+
+    def setUp(self):
+        try:
+            from toolbox.tools import helper  # pulls in pandas and the geo stack: skipped where those are absent
+        except ImportError as exc:
+            self.skipTest(f'toolbox.tools is not importable here: {exc}')
+        self.helper = helper
+        saved = helper.UUID_CACHE_DB
+        helper.UUID_CACHE_DB = os.path.join(tempfile.mkdtemp(prefix='uuid-cache-test-'), 'uuid_cache.db')
+        self.addCleanup(lambda: setattr(helper, 'UUID_CACHE_DB', saved))
+
+    def test_empty_then_reserved_then_cleared(self):
+        h = self.helper
+        self.assertEqual(h.uuid_cache_stats(), {'count': 0, 'oldest': None, 'newest': None})
+        h.reserve_uuids(['a', 'b', 'b', 'c'])
+        stats_now = h.uuid_cache_stats()
+        self.assertEqual(stats_now['count'], 3)
+        self.assertRegex(stats_now['oldest'], r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$')
+        self.assertLessEqual(stats_now['oldest'], stats_now['newest'])
+        self.assertEqual(h.clear_uuid_cache(), 3)
+        self.assertEqual(h.uuid_cache_stats()['count'], 0)
 
 
 if __name__ == '__main__':

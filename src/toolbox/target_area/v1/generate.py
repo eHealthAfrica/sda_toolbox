@@ -1,7 +1,7 @@
 import logging
 import re
 from enum import StrEnum
-from typing import Optional
+from typing import Any, Optional
 from dataclasses import dataclass, field
 
 import pandas as pd
@@ -21,6 +21,7 @@ from toolbox.target_area.run_summary import (
 )
 from toolbox.target_area.v1.voronoi import build_state_voronoi
 from toolbox.target_area.v1.gridded import build_settlement_grids
+from toolbox.dataops import target_area as ta_checks
 from toolbox.mlos import MLoSAttributes, AdminColumns, detect_unique_admin_field, construct_new_unique
 
 
@@ -34,6 +35,7 @@ class TADatasets:
     skipped_states: list[SkippedState] = field(default_factory=list)   # states left out, with the reason
     planned_requested: Optional[int] = None   # planned settlements that have a code to match on
     planned_matched: Optional[int] = None     # ...and how many of them were found in the generated target areas
+    report: Optional[Any] = None              # the data checks' findings (toolbox/dataops/target_area.py)
 
 
 class Identifier(StrEnum):
@@ -187,6 +189,11 @@ def generate_settlement_target_area(settlements: gpd.GeoDataFrame, planned_list:
         unique_code: str = 'unique_code'
         settlements = construct_new_unique(settlements, unique_code)                                                         # noqa
 
+    # Stops now, with a message that says what to fix, if nothing can be generated from this list (no rows, no
+    # coordinate system, no usable location); every other finding is a warning for X-Data-Warning.
+    check_column: str = mlos.global_id if unique_column == Identifier.uuid else unique_code                              # noqa
+    report = ta_checks.validate_input(settlements, check_column, unique_code_built=unique_code == 'unique_code')
+
     # settlements = standardize_attribute_values(
     #     settlements, [admin.state, admin.lga, admin.ward, admin.settlement], unique_code)
 
@@ -204,6 +211,7 @@ def generate_settlement_target_area(settlements: gpd.GeoDataFrame, planned_list:
 
     # Stop now, before any database layer is read, if the planned list cannot be matched.
     planned_list = prepare_planned_list(planned_list, unique_col, unique_code, unique_column == Identifier.uuid)
+    ta_checks.check_planned(report, planned_list, unique_col)
 
     table_ds: dict[str, str] = CONFIG['DATASETS']
     # A state that is blank, misspelled or has no code is skipped with a reason; it no longer crashes the run.
@@ -221,11 +229,13 @@ def generate_settlement_target_area(settlements: gpd.GeoDataFrame, planned_list:
     print("Starting Operations")
     state_ta_datasets: list[TADatasets] = []
     states_run: list[str] = []
+    rows_expected = 0      # settlements in the states that ran, for the data checks
     for state_name, state_code in tqdm(state_info.items(), desc='Generating TA'):
         try:
             logging.info(f"Generating settlement target area datasets for {state_name}")
 
             state_settlements = settlements.loc[settlements[admin.state].str.lower()==state_name.lower()]
+            state_rows = len(state_settlements)
             state_settlements = preview_settlements(state_settlements, mlos.global_id, unique_code)
             state_data = state_boundaries.loc[state_boundaries['statename']==state_name]
             state_grids = grids.loc[grids['statename']==state_name]
@@ -244,6 +254,7 @@ def generate_settlement_target_area(settlements: gpd.GeoDataFrame, planned_list:
             ta_datasets: TADatasets = generate_ta_datasets(ta_preq, attribute_columns, state_name)
             state_ta_datasets.append(ta_datasets)
             states_run.append(state_name)
+            rows_expected += state_rows
 
         except Exception as e:
             reason = skip_reason(e)
@@ -258,6 +269,10 @@ def generate_settlement_target_area(settlements: gpd.GeoDataFrame, planned_list:
     result = compile_datasets(state_ta_datasets, unique_col, planned_list)
     result.states_run = states_run
     result.skipped_states = skipped_states
+    ta_checks.check_output(
+        report, result.voronoi, result.gridded_ta, rows_expected=rows_expected, skipped_states=skipped_states,
+        planned_requested=result.planned_requested, planned_matched=result.planned_matched)
+    result.report = report
     return result
 
 

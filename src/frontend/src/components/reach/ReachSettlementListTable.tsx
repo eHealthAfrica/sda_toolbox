@@ -359,6 +359,7 @@ export default function ReachSettlementListTable({
                   <th style={thStyle}>State</th>
                   <th style={thStyle}>LGA</th>
                   <th style={thStyle}>Ward</th>
+                  {columns.settlement && <th style={thStyle}>Settlement</th>}
                   <th style={thStyle}>Visitation</th>
                   <th style={thStyle}>Reach</th>
                   <th style={thStyle}>Validated by</th>
@@ -376,6 +377,7 @@ export default function ReachSettlementListTable({
                       <td style={tdStyle}>{cellValue(record, columns.state)}</td>
                       <td style={tdStyle}>{cellValue(record, columns.lga)}</td>
                       <td style={tdStyle}>{cellValue(record, columns.ward)}</td>
+                      {columns.settlement && <td style={tdStyle}>{cellValue(record, columns.settlement)}</td>}
                       <td style={tdStyle}>
                         {visitation !== '—' && <Dot color={visitationColor ?? '#9aa5b1'} />}
                         {visitation}
