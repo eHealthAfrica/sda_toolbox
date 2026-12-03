@@ -96,7 +96,7 @@ class TempFilesTest(unittest.TestCase):
 
         def write(path):
             seen['path'] = path
-            with open(path, 'w') as fh:
+            with open(path, 'w', newline='') as fh:
                 fh.write('a,b\n1,2\n')
 
         response = tempfiles.file_response(write, '.csv', 'text/csv', 'my result.csv')

@@ -16,7 +16,10 @@ from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'src'))
-sys.path.insert(0, os.path.join(HERE, 'shims'))  # test-only FastAPI stand-in
+SHIMS = os.path.join(HERE, 'shims')
+sys.path.insert(0, SHIMS)  # test-only FastAPI stand-in, taken off again once the job tracker is imported
+for _name in [m for m in sys.modules if m == 'fastapi' or m.startswith('fastapi.')]:
+    del sys.modules[_name]  # a real FastAPI imported by an earlier test module would shadow the stand-in
 
 TMP = tempfile.mkdtemp(prefix='reliability-test-')
 DB = os.path.join(TMP, 'jobs.sqlite3')
@@ -47,6 +50,12 @@ from toolbox.errors import DataContractError, data_contract_error_handler  # noq
 from toolbox.job_tracker import store, incidents, stats, health, classify  # noqa: E402
 from toolbox.job_tracker.middleware import JobLoggingMiddleware, MAX_ERROR_BODY_BYTES  # noqa: E402
 from toolbox.job_tracker import context  # noqa: E402
+
+# The job tracker keeps the stand-in it was imported with; every test module collected after this one
+# must get the real FastAPI back (e.g. toolbox.access.read.readers needs fastapi.UploadFile).
+sys.path.remove(SHIMS)
+for _name in [m for m in sys.modules if m == 'fastapi' or m.startswith('fastapi.')]:
+    del sys.modules[_name]
 
 UTC = timezone.utc
 
@@ -1083,7 +1092,7 @@ class RouterFunctions(unittest.TestCase):
                                                 source=None)['jobs']), 1)
 
     def test_incident_routes(self):
-        from fastapi import HTTPException
+        HTTPException = self.r.HTTPException  # the class the router raises (the stand-in's, not FastAPI's)
         finish(start(), 'failed', 'code_error', 'E')
         listed = self.r.incidents_list(status='open', tool=None, limit=50)['incidents']
         self.assertEqual(len(listed), 1)
@@ -1132,7 +1141,7 @@ class ReportEndpoint(unittest.TestCase):
     @staticmethod
     def _text(pdf_bytes):
         import io
-        from pypdf import PdfReader
+        from PyPDF2 import PdfReader  # the PDF library the app already depends on
         reader = PdfReader(io.BytesIO(pdf_bytes))
         return len(reader.pages), '\n'.join(page.extract_text() for page in reader.pages)
 

@@ -212,20 +212,20 @@ class TeamPdfs(unittest.TestCase):
 
     def test_an_lga_name_with_an_underscore_is_fine(self):
         names = self.make(dip())
-        self.assertIn('DIP of Team 004 Kalgo ward, Birnin_Kebbi LGA.pdf', names)
+        self.assertIn('DIP of Team 004 Kalgo ward, Birnin_Kebbi LGA Kebbi State.pdf', names)
         self.assertEqual(len(names), 6)
 
     def test_a_ward_name_with_an_underscore_is_fine(self):
         data = dip()
         data['Ward'] = data['Ward'].str.replace(' ', '_')
-        self.assertIn('DIP of Team 001 Gwandu_A ward, Arewa LGA.pdf', self.make(data))
+        self.assertIn('DIP of Team 001 Gwandu_A ward, Arewa LGA Kebbi State.pdf', self.make(data))
 
     def test_characters_a_file_name_cannot_hold_are_replaced(self):
         data = dip()
         data.loc[0, 'Ward'] = 'Gwandu: A/B?'
         names = self.make(data)
         self.assertTrue(all(not re.search(r'[\\/:*?"<>|]', name) for name in names))
-        self.assertIn('DIP of Team 001 Gwandu  A B  ward, Arewa LGA.pdf', names)
+        self.assertIn('DIP of Team 001 Gwandu  A B  ward, Arewa LGA Kebbi State.pdf', names)
 
 
 class WholeGeneratorPath(unittest.TestCase):

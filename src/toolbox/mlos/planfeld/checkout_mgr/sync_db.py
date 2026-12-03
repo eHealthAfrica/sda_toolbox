@@ -534,6 +534,8 @@ async def synchronize_checkout_datasets(
     updated_db_data, drop_uuids = update_settlements(db_settlement, updated_mlos)
     updated_db_data = populate_editors(updated_db_data, states)
     changed_records, new_records = get_updated_records(db_settlement, updated_db_data)
+    # The whole updated table is written back, so counts['updated'] is every row the database touched; the page
+    # shows how many settlements actually changed, which is what changed_records holds.
     path, counts = await apply_mlos_checkout(
         checkout=checkout_datasets, updated_db_data=updated_db_data, new_records=new_records,
         drop_ids=drop_uuids, background_tasks=background_tasks, with_totals=True)
@@ -542,7 +544,7 @@ async def synchronize_checkout_datasets(
         path=path,
         settlements=updated_db_data,
         summary={
-            'updated': counts['updated'],
+            'updated': len(changed_records),
             'added': counts['inserted'],
             'removed': counts['deleted'],
             'settlements_mlos': mlos_settlements,

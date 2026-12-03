@@ -30,7 +30,10 @@ def route_with(settlements, summary=None, work_file=None):
 
     async def synchronize(mlos, checkout, takeoff):
         created['takeoff'] = takeoff
-        path = work_file or tempfile.mkstemp(suffix='.sqlite', dir=tempfile.gettempdir())[1]
+        path = work_file
+        if path is None:
+            handle, path = tempfile.mkstemp(suffix='.sqlite', dir=tempfile.gettempdir())
+            os.close(handle)  # an open handle would stop the route deleting the file on Windows
         with open(path, 'wb') as written:
             written.write(DB_BYTES)
         created['path'] = path

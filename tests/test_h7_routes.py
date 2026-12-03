@@ -73,6 +73,12 @@ class Streaming:
         self.content, self.kwargs = content, kwargs
 
 
+def buffer_response(buffer, media_type, headers=None, chunk_bytes=None):
+    """Stand-in for toolbox.utils.streaming.buffer_response: the same rewound buffer and headers, inspectable."""
+    buffer.seek(0)
+    return Streaming(buffer, media_type=media_type, headers=dict(headers or {}))
+
+
 def nothing(*_a, **_k):
     return None
 
@@ -106,6 +112,7 @@ BASE = {
     'toolbox.utils': dict(timer=decorator, atimer=decorator, logger=nothing),
     'tqdm': dict(tqdm=lambda iterable=None, *a, **k: iterable),
     'toolbox.utils.tempfiles': dict(afile_response=afile_response),
+    'toolbox.utils.streaming': dict(buffer_response=buffer_response),
     'toolbox.utils.offload': None,       # the real one
 }
 REAL = {'pandas', 'numpy', 'starlette', 'openpyxl', 'uuid'} | set(sys.stdlib_module_names)
@@ -442,7 +449,7 @@ class TestCompilerRoutes(Responsive):
                'toolbox.mlos.transformers.common': dict(common_transformations=lambda df: df),
                'toolbox.mlos.validation.update': dict(standardize_admin_records=lambda df, policy: (time.sleep(SLOW / 3), df)[1]),
                'toolbox.models': dict(Policy=SimpleNamespace(MP='MP'))})
-        result = self.check(lambda: route.combine_lga_data(
+        result = self.check(lambda: route.combine_data(
             upload('lgas.zip'), SimpleNamespace(value='xlsx'), None))
         self.assertEqual(result[:3], CSV)
 

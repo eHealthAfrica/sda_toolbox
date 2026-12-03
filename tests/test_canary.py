@@ -117,9 +117,9 @@ class CanaryCase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix='canary-test-'))
         (self.tmp / 'fixtures' / 'gts').mkdir(parents=True)
-        (self.tmp / 'fixtures' / 'gts' / 'tracks.csv').write_text('a,b\n1,2\n')
+        (self.tmp / 'fixtures' / 'gts' / 'tracks.csv').write_bytes(b'a,b\n1,2\n')  # exact bytes on every OS
         (self.tmp / 'fixtures' / 'h2h').mkdir(parents=True)
-        (self.tmp / 'fixtures' / 'h2h' / 'tracks.csv').write_text('a,b\n1,2\n')
+        (self.tmp / 'fixtures' / 'h2h' / 'tracks.csv').write_bytes(b'a,b\n1,2\n')
         (self.tmp / 'fixtures' / 'h2h' / 'dip.xlsx').write_bytes(b'PK-not-really')
         for name, value in (('ROOT', self.tmp), ('FIXTURE_DIR', self.tmp / 'fixtures'),
                             ('STATE_DIR', self.tmp / 'logs' / 'canary')):

@@ -677,18 +677,22 @@ class TestSynchronize(unittest.TestCase):
         result, apply, changed, added, tasks = self.run_sync(pd.DataFrame({'takeoffpoint_code': ['a']}), counts)
         self.assertEqual(result.path, 'the/updated.sqlite')  # the path of the changed database, for the route to serve
         kwargs = apply.call_args.kwargs
-        self.assertIs(kwargs['updated_db_data'], changed)
+        # the whole updated table is written back (and served as the settlement CSV), not only the changed rows
+        self.assertIs(kwargs['updated_db_data'], result.settlements)
+        self.assertEqual(kwargs['updated_db_data']['eha_guid'].tolist(), ['a', 'd'])
+        self.assertEqual(result.summary['updated'], len(changed))  # the page shows the settlements that changed
         self.assertIs(kwargs['new_records'], added)
         self.assertEqual(kwargs['drop_ids'], ['z'])
         self.assertIs(kwargs['background_tasks'], tasks)
         self.assertTrue(kwargs['with_totals'])
 
     def test_the_summary_has_every_indicator_the_page_shows(self):
-        counts = {'updated': 4, 'inserted': 7, 'deleted': 2, 'settlements_after': 103, 'takeoff_checkout': 40}
+        # the database touches every row written back (98); 'updated' is the settlements that changed (1)
+        counts = {'updated': 98, 'inserted': 7, 'deleted': 2, 'settlements_after': 103, 'takeoff_checkout': 40}
         takeoff = pd.DataFrame({'takeoffpoint_code': ['w1/a', 'w1/a', 'w2/b', None]})
         result, *_ = self.run_sync(takeoff, counts, db_rows=98, mlos_rows=105)
         self.assertEqual(result.summary, {
-            'updated': 4, 'added': 7, 'removed': 2,
+            'updated': 1, 'added': 7, 'removed': 2,
             'settlements_mlos': 105, 'settlements_checkout': 98, 'settlements_after': 103,
             'takeoff_mlos': 2, 'takeoff_checkout': 40})
 
