@@ -1,21 +1,19 @@
-from typing import Optional
-
-from fastapi import APIRouter, UploadFile
+from fastapi import APIRouter, Response, UploadFile
 from fastapi.responses import StreamingResponse
 
-from toolbox.mlos import get_admin_col
 from toolbox.access.read_mgr import read_dataset
-from toolbox.tools import find_column, detect_number
-from toolbox.reporting import DailyReport
+from toolbox.tools import detect_number
+from toolbox.dataops import daily_report as daily_checks
+from toolbox.reporting import DailyReport, PostReport
 from toolbox.tools import write_in_memory_zip
-from toolbox.exceptions import InvalidInputError, ResourcesError
+from toolbox.utils.offload import run_heavy
 
 router = APIRouter()
 
 
-@router.post('/reports/daily', tags=['Reports'])
+@router.post('/reports/daily', tags=['Reports'], response_model=list[PostReport])
 async def generate_campaign_daily_report(
-        settlement_list: UploadFile, campaign_day_col: Optional[str]=None, cumulative_day_col: Optional[str]=None):
+        settlement_list: UploadFile, campaign_day_col: str, coverage_col: str, response: Response):
     """
     Generate Campaign Day Reports
 
@@ -27,39 +25,32 @@ async def generate_campaign_daily_report(
     campaign_day_col: str
         The current campaign day report column. Defaults to Visitation
 
-    cumulative_day_col: str
-        The cumulative visitation campaign day column
+    coverage_col: str
+        The Settlement Coverage Column
 
-    Raises
-    -----------
-        InvalidInputError if neither the campaign day nor the cumulative campaign day columns are provided.
-        DataError: If the report columns are not found in the uploaded dataset.
 
     Returns
     -------
         FileResponse: Zipped File of Charts and Graphs Image Reports
     """
-    raise ResourcesError('Not Available', 'This service is currently under development')
 
     settlement_data = await read_dataset(settlement_list)
-    if not campaign_day_col and not cumulative_day_col:
-        raise InvalidInputError(
-            'Invalid Report Column Input',
-            'You must provide at least 1 of the 2 reporting columns; campaign or cumulative day col.')
 
-    cols = {'cumulative': cumulative_day_col, 'day': campaign_day_col}
-    cols = {key: find_column(settlement_data, value) for key, value in cols.items() if isinstance(value, str)}
-    reporter = Reporters(**cols)
+    # Look at the settlement list before any chart is drawn: a bad column name, a settlement with no state or
+    # coverage values that are not categories would otherwise stop the run partway with a Python error.
+    # Refused as bad input (422) with what to fix; anything milder comes back as a warning header.
+    checks = await run_heavy(daily_checks.validate_input, settlement_data, campaign_day_col, coverage_col)
 
-    lga_col = get_admin_col(settlement_data, 'lga', 'raise')
-    daily_report = DailyReport(settlement_data, reporter, lga_col)
-    image_reports = daily_report.generate_report()
+    def build_reports():
+        daily_report = DailyReport(settlement_data, coverage_col, campaign_day_col)
+        return daily_report.generate_report()
 
-    campaign_day = detect_number(campaign_day_col)
-    zip_buffer = write_in_memory_zip(daily_report, image_reports, campaign_day)
+    # Drawing and encoding every chart is slow: keep it off the event loop.
+    image_reports = await run_heavy(build_reports)
+    daily_checks.check_output(checks, image_reports)
+    response.headers.update(checks.headers())
 
-    return StreamingResponse(
-        zip_buffer,
-        media_type='application/zip',
-        headers={'Content-Disposition': 'attachment; filename="campaign_day_report.zip"'}
-    )
+    # campaign_day = detect_number(campaign_day_col)
+    # zip_buffer = write_in_memory_zip(daily_report, image_reports, campaign_day)
+
+    return image_reports

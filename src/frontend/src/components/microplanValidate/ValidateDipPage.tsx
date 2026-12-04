@@ -11,7 +11,7 @@ import ValidateRecordsTable from './ValidateRecordsTable'
 
 // Microplan · Validate DIP. Unlike Microplan · Combine DMP Files, the
 // backend route here (POST /dip/validator) is a genuine match — it already
-// takes a settlements file + a team allocation file and returns exactly the
+// takes a settlements file + an optional team allocation file and returns exactly the
 // DIP/Ward Review/Team Review workbook this page displays. So this page
 // calls the real endpoint and PARSES its response (utils/
 // microplanValidateParse.ts) rather than recomputing the validation logic
@@ -25,13 +25,13 @@ export default function ValidateDipPage() {
   const [downloadName, setDownloadName] = useState('DIP Validation.xlsx')
   const { startJob, completeJob, failJob } = useJobTracker()
 
-  async function handleSubmit(settlementsFile: File, teamAllocationFile: File) {
+  async function handleSubmit(settlementsFile: File, teamAllocationFile: File | null) {
     setSubmitting(true)
     setError(null)
     const jobId = startJob('microplan-validate', settlementsFile.name)
     try {
       const blob = await submitValidateDip(settlementsFile, teamAllocationFile)
-      const result = await parseValidateDipResponse(blob, settlementsFile)
+      const result = await parseValidateDipResponse(blob, settlementsFile, teamAllocationFile !== null)
       if (result.dipRows.length === 0) {
         setError('No rows came back in the review workbook — check that the DIP file has Team Code and Day of Activity columns.')
         setAnalysis(null)
@@ -44,7 +44,7 @@ export default function ValidateDipPage() {
       setDownloadName(`${settlementsFile.name} Validation.xlsx`)
       completeJob(jobId)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not validate this DIP — check both files and try again.')
+      setError(err instanceof Error ? err.message : 'Could not validate this DIP — check the files and try again.')
       setAnalysis(null)
       setResponseBlob(null)
       failJob(jobId)
@@ -96,7 +96,7 @@ export default function ValidateDipPage() {
 
       {!analysis && !submitting && !error && (
         <div style={{ fontSize: 12.5, color: 'var(--color-text-muted)', padding: '24px 0', textAlign: 'center' }}>
-          Upload the compiled DIP and the ward Team Allocation file above to see the validation results.
+          Upload the compiled DIP (and, optionally, the ward Team Allocation file) above to see the validation results.
         </div>
       )}
     </div>

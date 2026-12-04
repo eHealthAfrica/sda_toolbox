@@ -21,15 +21,18 @@ import tempfile
 import os
 
 
-def create_spatial_sqlite(gdf: gpd.GeoDataFrame, table_name) -> bytes:
+def create_spatial_sqlite(gdf: gpd.GeoDataFrame, table_name, engine: str) -> bytes:
     """Create an in-memory SQLite database with spatial data"""
     # Create a temporary file path
-    with tempfile.NamedTemporaryFile(suffix='.gpkg', delete=False) as tmp_file:
+
+    assert engine in ['GPKG', 'sqlite']
+
+    with tempfile.NamedTemporaryFile(suffix=f'.{engine.lower()}', delete=False) as tmp_file:
         temp_path = tmp_file.name
 
     try:
         # Save GeoDataFrame to SQLite with geopandas
-        gdf.to_file(temp_path, driver='GPKG', layer=table_name, encoding='utf-8')
+        gdf.to_file(temp_path, driver=engine, layer=table_name, encoding='utf-8')
 
         # Read the file back into memory
         with open(temp_path, 'rb') as f:
@@ -42,11 +45,14 @@ def create_spatial_sqlite(gdf: gpd.GeoDataFrame, table_name) -> bytes:
             pass
 
 
-def add_to_archive(zipper: ZipFile, data: pd.DataFrame | gpd.GeoDataFrame, file_name: str, db_name: str=None):
+def add_to_archive(
+        zipper: ZipFile, data: pd.DataFrame | gpd.GeoDataFrame, file_name: str,
+        db_name: str=None, db_engine: Literal['GPKG', 'sqlite']='GPKG'):
+
     import warnings
     if isinstance(data, gpd.GeoDataFrame):
         warnings.filterwarnings(action='error')
-        data_bytes = create_spatial_sqlite(data, file_name)
+        data_bytes = create_spatial_sqlite(data, file_name, db_engine)
         zipper.writestr(db_name, data_bytes)
     else:
         data_buffer = io.StringIO()

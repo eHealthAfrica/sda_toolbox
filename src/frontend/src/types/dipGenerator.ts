@@ -52,11 +52,25 @@
 //    group rows under the wrong LGA — this page has no way to detect that
 //    from the response alone.
 
+// 3. A RUN CAN COVER SEVERAL STATES. The generator reads the State column of the DIP, so one upload can hold any number
+//    of states and every PDF name carries its state. This page therefore carries the state through the whole run: the
+//    upload is split state by state (a batch never holds LGAs of two states, so a failed batch names one state and its
+//    LGAs), the results are counted and charted from state level down (state, LGA, ward), the filters cascade the same
+//    way, and the download can keep one folder per state. A DIP with no State column is one run with no state, and every
+//    state control stays hidden.
+
 export type BatchStatus = 'pending' | 'active' | 'done' | 'error'
+
+/** H2H is the norm (no prefix); SP is a Special Team and FP a Fixed Post (the prefix stays in the team code, "SP003"). */
+export type TeamType = 'H2H' | 'SP' | 'FP'
+
+/** How the downloaded zip is laid out: a folder per state under DIPS/, or every PDF together in DIPS/. */
+export type ZipLayout = 'state' | 'flat'
 
 export interface DipBatch {
   id: string
-  lgas: string[] // the raw LGA values (as found in the uploaded file) this batch covers
+  state: string // the one state this batch covers; '' when the DIP has no state column (or the state is blank)
+  lgas: string[] // the LGAs of that state this batch covers
   rowCount: number
   status: BatchStatus
   teamsGenerated: number // filled in once status is 'done'
@@ -65,14 +79,17 @@ export interface DipBatch {
 
 // One team's generated DIP PDF, read back from a batch's real response zip.
 // lga/ward/teamCode come from parsing the real, verbatim filename convention
-// (template_generator.py::generate_team_pdf, line 60):
-// `f"DIP of Team {team_code} {ward} ward, {lga} LGA.pdf"`, with any "/" in
+// (template_generator.py::generate_team_pdf):
+// `f"DIP of Team {team_code} {ward} ward, {lga} LGA {state} State.pdf"`, with any "/" in
 // the LGA name replaced by a single space (Python's str.replace() with no
 // count replaces every occurrence) — a DIFFERENT sanitization than
 // /dip/merger's own output, which replaces "/" with "-" instead
 // (merger.py, line 67). Worth knowing if this page's LGA spellings are ever
 // compared against the Map Merger page's.
 export interface GeneratedTeamDip {
+  key: string // state + file name: unique across states even when two states share an LGA, ward and team code
+  state: string // from the batch that made the PDF (the DIP's own spelling), else read from the file name; '' when unknown
+  teamType: TeamType
   lga: string
   ward: string
   teamCode: string
@@ -83,11 +100,11 @@ export interface GeneratedTeamDip {
 }
 
 export interface DipGeneratorAnalysis {
-  teamDips: GeneratedTeamDip[] // sorted by LGA, then ward, then team code
-  lgaCount: number
-  wardCount: number // distinct LGA+Ward pairs
+  teamDips: GeneratedTeamDip[] // sorted by state, then LGA, then ward, then team code
+  stateCount: number // distinct non-blank states (0 when the DIP has no state)
+  lgaCount: number // distinct state + LGA pairs
+  wardCount: number // distinct state + LGA + ward groups
   totalTeams: number
-  teamsByLga: { lga: string; teams: number }[] // sorted descending
   csvRows: Record<string, unknown>[] // the merged DIP.csv, all batches concatenated
 }
 
@@ -98,11 +115,34 @@ export interface DipGeneratorAnalysis {
 // columns.ts::findTeamColumn / findDayOfActivityColumn, the same
 // fuzzy-matching approximation columns.ts already documents as imperfect
 // for the admin/geo fields — same caveat applies here.
+export interface IngestState {
+  name: string // '' when the DIP has no state column or the state is blank
+  rows: number
+  lgas: number
+  wards: number
+  rowsMissingBoth: number
+  selected: boolean // false when the state was unticked in the run settings: it is skipped entirely
+}
+
 export interface IngestNote {
-  totalRows: number
+  totalRows: number // every row of the uploaded file
+  stateColumn: string | null
   lgaColumn: string | null
   teamColumn: string | null
   dayColumn: string | null
-  rowsMissingBoth: number // would be dropped by prepare_dip_data before any PDF is generated
-  distinctLgas: number
+  states: IngestState[] // one entry per state in the file, in first-seen order; a single entry for a file with no state
+  rowsMissingBoth: number // of the states being generated: would be dropped by prepare_dip_data before any PDF is generated
+  distinctLgas: number // of the states being generated: distinct state + LGA pairs
+}
+
+// What the run settings hand to the page on Generate.
+export interface DipRunOptions {
+  dipFile: File
+  validateDip: boolean
+  teamAllocationFile: File | null
+  batchSize: number // LGAs per batch, within one state; 9999 means one request per state
+  teamColumn: string | null
+  dayColumn: string | null
+  states: string[] | null // the states ticked in the picker; null when the DIP has no state column
+  layout: ZipLayout
 }

@@ -44,7 +44,7 @@ export default function MissingDayAndLgaBreakdown({ analysis }: MissingDayAndLga
         Computed from the Team review sheet — how often each specific campaign day goes unrecorded across all{' '}
         {analysis.fieldTeamCount.toLocaleString()} teams. A team missing more than one day is counted once per day.
       </div>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 16 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: analysis.allocationProvided ? 'repeat(2, 1fr)' : '1fr', gap: 16 }}>
         <div>
           <div style={{ fontSize: 11.5, fontWeight: 600, marginBottom: 8, color: 'var(--color-text-muted)' }}>MISSING BY DAY</div>
           {analysis.missingByDay.map((d) => (
@@ -57,6 +57,7 @@ export default function MissingDayAndLgaBreakdown({ analysis }: MissingDayAndLga
             </div>
           ))}
         </div>
+        {analysis.allocationProvided && (
         <div>
           <div style={{ fontSize: 11.5, fontWeight: 600, marginBottom: 8, color: 'var(--color-text-muted)' }}>UNACCOUNTED TEAMS BY LGA</div>
           {topLgas.map((l) => (
@@ -81,6 +82,7 @@ export default function MissingDayAndLgaBreakdown({ analysis }: MissingDayAndLga
             <div style={{ fontSize: 11.5, color: 'var(--color-text-muted)' }}>No wards were short on teams.</div>
           )}
         </div>
+        )}
       </div>
     </div>
   )

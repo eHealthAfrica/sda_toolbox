@@ -75,9 +75,13 @@ FROM python:${PYTHON_VERSION}-slim-bookworm AS runtime
 # lists pdfkit/wkhtmltopdf, but grepping the actual source turned up zero
 # references to either; PDF generation in toolbox/mlos/planfeld/microplan/
 # uses reportlab (pure Python) instead.
+# libsqlite3-mod-spatialite: the SpatiaLite extension (mod_spatialite.so) that POST /campaign/checkout loads into
+# SQLite to update the checkout database (toolbox/mlos/planfeld/checkout_mgr/sync_db.py::load_spatialite_extension).
+# Without it that route fails with "Could not load mod_spatialite". It brings its own libspatialite, GEOS and PROJ.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         libpq5 \
+        libsqlite3-mod-spatialite \
         ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 1000 --shell /usr/sbin/nologin appuser

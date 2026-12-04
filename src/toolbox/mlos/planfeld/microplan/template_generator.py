@@ -1,4 +1,5 @@
 import os
+import re
 import warnings
 import tempfile
 
@@ -47,7 +48,9 @@ class DIPTemplateGenerator:
             return team_dip_files
 
     def generate_team_pdf(self, unique_team_code: str, team_df: pd.DataFrame, output_folder: str) -> str:
-        lga, ward, team_code = unique_team_code.split("_")
+        # LGA and ward names may contain "_", so the team code is the last part and the names come from the data.
+        team_code = unique_team_code.rsplit("_", 1)[-1]
+        state, lga, ward = team_df.iloc[0][self.fields.state], team_df.iloc[0][self.fields.lga], team_df.iloc[0][self.fields.ward]
 
         team_df['Day_List'] = (team_df[self.fields.activity_days]
                                .str.replace('Day ', '', case=False)
@@ -57,7 +60,10 @@ class DIPTemplateGenerator:
         exploded['Day_List'] = exploded['Day_List'].str.strip()
 
         meta = team_df.iloc[0]
-        filename = f"DIP of Team {team_code} {ward} ward, {lga} LGA.pdf".replace("/", " ")
+        filename = re.sub(
+            r'[\\/:*?"<>|]', ' ',
+            f"DIP of Team {team_code} {ward} ward, {lga} LGA {state} State.pdf")
+
         output_file = os.path.join(output_folder, filename)
 
         # A0 usable width is ~3170pt
@@ -128,7 +134,12 @@ class DIPTemplateGenerator:
             table_data.append(row)
 
         # 4. Final Row: Take-off Point
-        unique_takeoffs = ", ".join(sorted(team_df[self.fields.takeoff].astype(str).unique()))
+        if self.fields.takeoff:
+            unique_takeoffs = [tk for tk in team_df[self.fields.takeoff].unique() if isinstance(tk, str)]
+            unique_takeoffs = ", ".join(sorted(unique_takeoffs))
+        else:
+            unique_takeoffs =  ""
+
         table_data.append([Paragraph("Take-off point", label_style),
                            Paragraph(unique_takeoffs, cell_style), "", "", ""])
 
@@ -194,3 +205,8 @@ def generate_team_dips(dataset: pd.DataFrame, validate: bool=False, allocation_d
     dip_data, template_fields = prepare_dip_data(dataset)
     exports: list[str] = DIPTemplateGenerator(dip_data, template_fields).export_all_teams()
     return {'dip': dip_data}, exports
+
+
+if __name__ == '__main__':
+    settlements = pd.read_csv(r"C:\Workspace\NEOC\NIPDs\DEC ROUND\DIP\December 2026 NIPDs DIP Generation nasarawa_Batch1.csv")
+    generate_team_dips(settlements, False)

@@ -6,13 +6,16 @@ from toolbox.configs import CONFIG
 from toolbox.models import Scheme
 
 
-def order_scheme_values(color_scheme: dict, scheme: Scheme)->list:
-    scheme_order = {
-        'COVERAGE': ['Fully Covered', 'Partially Covered', 'Poorly Covered', 'No Coverage'],
-        'VISITATION': ['Visited', 'Not Yet Visited', 'Not Visited']
-    }
+# The values each scheme draws, in the order they are drawn. Anything else in a column is left out of the charts
+# (the daily report's input check, toolbox.dataops.daily_report, reads the COVERAGE list).
+SCHEME_ORDER = {
+    'COVERAGE': ['Fully Covered', 'Partially Covered', 'Poorly Covered', 'No Coverage'],
+    'VISITATION': ['Visited', 'Not Yet Visited', 'Not Visited']
+}
 
-    scheme_values = scheme_order.get(scheme.value)
+
+def order_scheme_values(color_scheme: dict, scheme: Scheme)->list:
+    scheme_values = SCHEME_ORDER.get(scheme.value)
     return [value for value in scheme_values if value in color_scheme]
 
 

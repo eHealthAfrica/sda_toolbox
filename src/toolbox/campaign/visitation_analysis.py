@@ -30,7 +30,7 @@ def update_dip_data(campaign_datasets: CampaignDatasets, summary_data: pd.DataFr
     dip_df = prepare_dip_data(campaign_datasets.settlements, analysis_day)
 
     logging.info("Joining DIP to Gridded summary data")
-    summary_data = summary_data[['visitation', 'Coverage', 'track_count']]
+    summary_data = summary_data[['visitation', 'Coverage', 'Weighted Coverage', 'track_count']]
     summary_data = summary_data[~summary_data.index.duplicated(keep='first')]
     updated_dip_data = dip_df.merge(summary_data, how='left', left_on=campaign_datasets.unique_code, right_index=True)
 

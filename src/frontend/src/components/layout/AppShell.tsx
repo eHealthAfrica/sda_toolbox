@@ -2,7 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useJobTracker, countJobEventsSince } from '../../state/jobTracker'
 import type { JobRecord } from '../../state/jobTracker'
+import { useCanAccessAdmin } from '../../auth/access'
+import { useUnresolvedIncidentCount } from '../../state/openIncidents'
+import { ADMIN_ITEM, DASHBOARD_ITEM, NAV_GROUPS, VIEW_NAV_LABELS } from './navConfig'
+import type { AppView } from './navConfig'
 import '../../App.css'
+
+// Pages import AppView from here; the type itself now lives in navConfig.tsx next to the nav data.
+export type { AppView } from './navConfig'
 
 // Persists purely as a UI-chrome convenience — not app data, so plain
 // localStorage (rather than anything server-side) is the right place for
@@ -18,306 +25,6 @@ function getInitialSidebarCollapsed(): boolean {
     return false
   }
 }
-
-// Sixteen pages exist now (H2H tracking, MLoS QC & Validation, MLoS
-// Standardize/Fixer/Update, UUID Checker, REACH analysis, Contact Analysis,
-// Target Area generator, Microplan Combine DMP Files, Microplan Validate
-// DIP, Microplan DIP + Map Merger, Microplan DIP Generator, Compiler Tracks,
-// Compiler Disaggregate MLoS, Compiler Combine LGA Data, Reporting Daily
-// Report, Reporting Post Implementation Report) — no router yet, just a view
-// key App.tsx switches on. Future per-endpoint pages (hit-and-run, etc.)
-// slot in the same way — see the "in depth assessment of each endpoint"
-// plan this page kicks off.
-export type AppView =
-  | 'dashboard'
-  | 'h2h'
-  | 'mlos-qc'
-  | 'mlos-ops'
-  | 'uuid-checker'
-  | 'reach'
-  | 'contact-analysis'
-  | 'target-area'
-  | 'microplan-combine'
-  | 'microplan-validate'
-  | 'microplan-merger'
-  | 'microplan-generator'
-  | 'compiler-tracks'
-  | 'compiler-disaggregate'
-  | 'compiler-lga-data'
-  | 'daily-report'
-  | 'post-implementation'
-
-interface NavItemConfig {
-  view: AppView
-  label: string
-  badge?: string
-  icon: ReactNode
-}
-
-interface NavGroupConfig {
-  label: string
-  items: NavItemConfig[]
-}
-
-// The ungrouped "Dashboard" item at the very top of the sidebar, same as the
-// mockup — it sits outside every module group, so it's rendered separately
-// below rather than folded into NAV_GROUPS.
-const DASHBOARD_ITEM: NavItemConfig = {
-  view: 'dashboard',
-  label: 'Dashboard',
-  icon: (
-    <svg viewBox="0 0 16 16" fill="none">
-      <rect x="1" y="1" width="6" height="6" rx="1.3" stroke="currentColor" strokeWidth="1.4" />
-      <rect x="9" y="1" width="6" height="6" rx="1.3" stroke="currentColor" strokeWidth="1.4" />
-      <rect x="1" y="9" width="6" height="6" rx="1.3" stroke="currentColor" strokeWidth="1.4" />
-      <rect x="9" y="9" width="6" height="6" rx="1.3" stroke="currentColor" strokeWidth="1.4" />
-    </svg>
-  ),
-}
-
-// Icons and grouping are carried over 1:1 from the approved mockup's sidebar
-// (sda_toolbox_frontend_design/mockup.html — MLoS / Tracking / Campaign /
-// Compiler / Microplan / Reporting / Data Access groups), restricted to the
-// AppViews that actually have a real page here. Two icons (DIP + Map Merger,
-// DIP Generator) don't exist in this app's group yet in the mockup's
-// original Microplan group either — they were added to the mockup after —
-// so those two are pulled from the same mockup file's later markup rather
-// than invented fresh, keeping the same thin-stroke 16x16 icon language.
-const NAV_GROUPS: NavGroupConfig[] = [
-  {
-    label: 'MLoS',
-    items: [
-      {
-        view: 'mlos-qc',
-        label: 'QC & Validation',
-        icon: (
-          <svg viewBox="0 0 16 16" fill="none">
-            <path
-              d="M8 1c-2.8 0-5 2.1-5 4.9C3 9.5 8 15 8 15s5-5.5 5-9.1C13 3.1 10.8 1 8 1z"
-              stroke="currentColor"
-              strokeWidth="1.4"
-            />
-            <circle cx="8" cy="5.7" r="1.6" stroke="currentColor" strokeWidth="1.4" />
-          </svg>
-        ),
-      },
-      {
-        view: 'mlos-ops',
-        label: 'Standardize / Fixer / Update',
-        icon: (
-          <svg viewBox="0 0 16 16" fill="none">
-            <path
-              d="M8 1c-2.8 0-5 2.1-5 4.9C3 9.5 8 15 8 15s5-5.5 5-9.1C13 3.1 10.8 1 8 1z"
-              stroke="currentColor"
-              strokeWidth="1.4"
-            />
-          </svg>
-        ),
-      },
-    ],
-  },
-  {
-    label: 'Tracking',
-    items: [
-      {
-        view: 'h2h',
-        label: 'Gridded H2H Tracking',
-        icon: (
-          <svg viewBox="0 0 16 16" fill="none">
-            <circle cx="8" cy="8" r="1.8" fill="currentColor" />
-            <circle cx="3" cy="4" r="1.3" fill="currentColor" opacity=".55" />
-            <circle cx="13" cy="3.5" r="1.3" fill="currentColor" opacity=".55" />
-            <circle cx="13" cy="12.5" r="1.3" fill="currentColor" opacity=".55" />
-            <circle cx="3.5" cy="12" r="1.3" fill="currentColor" opacity=".55" />
-          </svg>
-        ),
-      },
-      {
-        view: 'reach',
-        label: 'REACH Analysis',
-        icon: (
-          <svg viewBox="0 0 16 16" fill="none">
-            <path
-              d="M8 1.5l1.8 3.7 4.1.6-3 2.9.7 4.1L8 10.9l-3.6 1.9.7-4.1-3-2.9 4.1-.6L8 1.5z"
-              stroke="currentColor"
-              strokeWidth="1.3"
-              strokeLinejoin="round"
-            />
-          </svg>
-        ),
-      },
-      {
-        view: 'contact-analysis',
-        label: 'Contact Analysis',
-        icon: (
-          <svg viewBox="0 0 16 16" fill="none">
-            <circle cx="5.5" cy="5.5" r="2.3" stroke="currentColor" strokeWidth="1.3" />
-            <circle cx="11" cy="10.5" r="2.3" stroke="currentColor" strokeWidth="1.3" />
-            <path d="M7.3 6.9l2.4 2.2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-          </svg>
-        ),
-      },
-    ],
-  },
-  {
-    label: 'Campaign',
-    items: [
-      {
-        view: 'target-area',
-        label: 'Target Area Generator',
-        icon: (
-          <svg viewBox="0 0 16 16" fill="none">
-            <path
-              d="M1 3l5-1.5 4 1.5 5-1.5v11l-5 1.5-4-1.5-5 1.5V3z"
-              stroke="currentColor"
-              strokeWidth="1.3"
-              strokeLinejoin="round"
-            />
-          </svg>
-        ),
-      },
-    ],
-  },
-  {
-    label: 'Compiler',
-    items: [
-      {
-        view: 'compiler-tracks',
-        label: 'Tracks',
-        icon: (
-          <svg viewBox="0 0 16 16" fill="none">
-            <path
-              d="M1 3l5-1.5 4 1.5 5-1.5v11l-5 1.5-4-1.5-5 1.5V3z"
-              stroke="currentColor"
-              strokeWidth="1.3"
-              strokeLinejoin="round"
-            />
-          </svg>
-        ),
-      },
-      {
-        view: 'compiler-disaggregate',
-        label: 'Disaggregate MLoS',
-        icon: (
-          <svg viewBox="0 0 16 16" fill="none">
-            <rect x="2.5" y="1.5" width="11" height="13" rx="1.2" stroke="currentColor" strokeWidth="1.3" />
-            <path d="M2.5 5.5h11M2.5 9.5h11" stroke="currentColor" strokeWidth="1.2" />
-          </svg>
-        ),
-      },
-      {
-        view: 'compiler-lga-data',
-        label: 'Combine LGA Data',
-        icon: (
-          <svg viewBox="0 0 16 16" fill="none">
-            <rect x="2" y="2" width="5.5" height="7" rx="1" stroke="currentColor" strokeWidth="1.4" />
-            <rect x="8.5" y="2" width="5.5" height="7" rx="1" stroke="currentColor" strokeWidth="1.4" />
-            <path d="M2 12.5h12" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-          </svg>
-        ),
-      },
-    ],
-  },
-  {
-    label: 'Microplan',
-    items: [
-      {
-        view: 'microplan-combine',
-        label: 'Combine DMP Files',
-        icon: (
-          <svg viewBox="0 0 16 16" fill="none">
-            <rect x="1.5" y="2.5" width="13" height="12" rx="1.5" stroke="currentColor" strokeWidth="1.4" />
-            <path d="M1.5 6h13M5 1.2v2.6M11 1.2v2.6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-          </svg>
-        ),
-      },
-      {
-        view: 'microplan-validate',
-        label: 'Validate DIP',
-        icon: (
-          <svg viewBox="0 0 16 16" fill="none">
-            <path d="M2.5 8.5l3.5 3.5 7-8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        ),
-      },
-      {
-        view: 'microplan-merger',
-        label: 'DIP + Map Merger',
-        icon: (
-          <svg viewBox="0 0 16 16" fill="none">
-            <rect x="2" y="2" width="5.5" height="7" rx="1" stroke="currentColor" strokeWidth="1.4" />
-            <rect x="8.5" y="2" width="5.5" height="7" rx="1" stroke="currentColor" strokeWidth="1.4" />
-            <path d="M2 12.5h12" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-          </svg>
-        ),
-      },
-      {
-        view: 'microplan-generator',
-        label: 'DIP Generator',
-        icon: (
-          <svg viewBox="0 0 16 16" fill="none">
-            <rect x="2.5" y="1.5" width="8" height="11" rx="1.2" stroke="currentColor" strokeWidth="1.4" />
-            <path d="M5 5h3.5M5 7.5h3.5M5 10h2" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-            <path d="M11.5 6l2 2-2 2" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        ),
-      },
-    ],
-  },
-  {
-    label: 'Reporting',
-    items: [
-      {
-        view: 'daily-report',
-        label: 'Daily Report',
-        badge: 'new',
-        icon: (
-          <svg viewBox="0 0 16 16" fill="none">
-            <path d="M2 14V6M7 14V2M12 14V9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-          </svg>
-        ),
-      },
-      {
-        view: 'post-implementation',
-        label: 'Post Implementation Report',
-        badge: 'new',
-        icon: (
-          <svg viewBox="0 0 16 16" fill="none">
-            <path d="M8 1.5A6.5 6.5 0 1114.5 8" stroke="currentColor" strokeWidth="1.4" />
-            <path d="M8 4.5v3.8l2.6 1.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-            <path d="M2 14V9.5M6 14V6.5M10 14V11" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" opacity=".6" />
-          </svg>
-        ),
-      },
-    ],
-  },
-  {
-    label: 'Data Access',
-    items: [
-      {
-        view: 'uuid-checker',
-        label: 'UUID Checker',
-        icon: (
-          <svg viewBox="0 0 16 16" fill="none">
-            <ellipse cx="8" cy="3.2" rx="6" ry="2.1" stroke="currentColor" strokeWidth="1.4" />
-            <path
-              d="M2 3.2v9.6c0 1.16 2.7 2.1 6 2.1s6-.94 6-2.1V3.2M2 8c0 1.16 2.7 2.1 6 2.1s6-.94 6-2.1"
-              stroke="currentColor"
-              strokeWidth="1.4"
-            />
-          </svg>
-        ),
-      },
-    ],
-  },
-]
-
-// Reuses the same nav data the sidebar renders from, rather than a second
-// hand-maintained view->label map, so the notification panel's tool names
-// (below) can never drift out of sync with the sidebar's own labels.
-const VIEW_NAV_LABELS: Partial<Record<AppView, string>> = Object.fromEntries(
-  [DASHBOARD_ITEM, ...NAV_GROUPS.flatMap((group) => group.items)].map((item) => [item.view, item.label]),
-)
 
 const RECENT_ACTIVITY_LIMIT = 8
 
@@ -336,11 +43,15 @@ interface AppShellProps {
   subtitle?: string
   activeView: AppView
   onNavigate: (view: AppView) => void
+  // The book icon in the top bar: opens the Documentation page, or goes back from it.
+  onToggleDocs: () => void
   children: ReactNode
 }
 
-export default function AppShell({ title, subtitle, activeView, onNavigate, children }: AppShellProps) {
+export default function AppShell({ title, subtitle, activeView, onNavigate, onToggleDocs, children }: AppShellProps) {
   const [collapsed, setCollapsed] = useState(getInitialSidebarCollapsed)
+  const showAdmin = useCanAccessAdmin()
+  const unresolvedIncidents = useUnresolvedIncidentCount(showAdmin)
 
   useEffect(() => {
     try {
@@ -398,7 +109,15 @@ export default function AppShell({ title, subtitle, activeView, onNavigate, chil
     <div className="app-shell">
       <aside className={`app-sidebar${collapsed ? ' app-sidebar--collapsed' : ''}`}>
         <div className="app-sidebar__brand">
-          <div className="app-sidebar__brand-mark" />
+          <div className="app-sidebar__brand-mark" aria-hidden="true">
+            {/* Same toolbox-with-a-settlement-point icon as the browser tab (public/favicon.svg). */}
+            <svg viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="9.5" width="18" height="11" rx="2.5" />
+              <path d="M9 9.5V7.2a1.7 1.7 0 0 1 1.7-1.7h2.6A1.7 1.7 0 0 1 15 7.2v2.3" />
+              <path d="M3 14.5h18" />
+              <circle cx="12" cy="14.5" r="1.6" fill="#fff" stroke="none" />
+            </svg>
+          </div>
           {!collapsed && (
             <div>
               <div className="app-sidebar__brand-name">SDA Toolbox</div>
@@ -435,6 +154,24 @@ export default function AppShell({ title, subtitle, activeView, onNavigate, chil
             </div>
           ))}
         </nav>
+        {showAdmin && (
+          <div className="app-sidebar__admin">
+            <div
+              className={`app-sidebar__item app-sidebar__item--admin${activeView === ADMIN_ITEM.view ? ' app-sidebar__item--active' : ''}`}
+              onClick={() => onNavigate(ADMIN_ITEM.view)}
+              title={collapsed ? ADMIN_ITEM.label : undefined}
+              aria-label="Admin"
+            >
+              {ADMIN_ITEM.icon}
+              {!collapsed && ADMIN_ITEM.label}
+              {!collapsed && unresolvedIncidents > 0 && (
+                <span className="app-sidebar__count" title={`${unresolvedIncidents} unresolved incident${unresolvedIncidents === 1 ? '' : 's'}`}>
+                  {unresolvedIncidents}
+                </span>
+              )}
+            </div>
+          </div>
+        )}
         <div className="app-sidebar__footer">
           {collapsed ? (
             <img src="/eha-mark.png" alt="eHealth Africa" className="app-sidebar__footer-mark" title="Powered by eHealth Africa" />
@@ -483,6 +220,11 @@ export default function AppShell({ title, subtitle, activeView, onNavigate, chil
               onChange={(e) => onNavigate(e.target.value as AppView)}
               aria-label="Jump to tool"
             >
+              {activeView === 'docs' && (
+                <option value="docs" disabled>
+                  Documentation
+                </option>
+              )}
               <option value={DASHBOARD_ITEM.view}>{DASHBOARD_ITEM.label}</option>
               {NAV_GROUPS.map((group) => (
                 <optgroup key={group.label} label={group.label}>
@@ -493,8 +235,30 @@ export default function AppShell({ title, subtitle, activeView, onNavigate, chil
                   ))}
                 </optgroup>
               ))}
+              {showAdmin && (
+                <optgroup label="Administration">
+                  <option value={ADMIN_ITEM.view}>{ADMIN_ITEM.label}</option>
+                </optgroup>
+              )}
             </select>
           </div>
+          <button
+            type="button"
+            className={`app-topbar__icon-btn app-topbar__docs-btn${activeView === 'docs' ? ' app-topbar__icon-btn--active' : ''}`}
+            onClick={onToggleDocs}
+            aria-label="Documentation"
+            aria-pressed={activeView === 'docs'}
+            title={activeView === 'docs' ? 'Close documentation' : 'Documentation'}
+          >
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+              <path
+                d="M2.5 3.2c1.9-.7 3.7-.5 5.5.7v9.1c-1.8-1.2-3.6-1.4-5.5-.7V3.2zM13.5 3.2c-1.9-.7-3.7-.5-5.5.7v9.1c1.8-1.2 3.6-1.4 5.5-.7V3.2z"
+                stroke="currentColor"
+                strokeWidth="1.3"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
           <div className="app-notif" ref={notifRef}>
             <button
               type="button"

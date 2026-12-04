@@ -148,7 +148,7 @@ export default function ValidateRecordsTable({ analysis, onDownload }: ValidateR
       }}
     >
       <div style={{ display: 'flex', gap: 4, marginBottom: 12 }}>
-        {(['dip', 'ward', 'team'] as Tab[]).map((t) => (
+        {(['dip', 'ward', 'team'] as Tab[]).filter((t) => t !== 'ward' || analysis.allocationProvided).map((t) => (
           <button
             key={t}
             type="button"
@@ -190,11 +190,13 @@ export default function ValidateRecordsTable({ analysis, onDownload }: ValidateR
             </option>
           ))}
         </select>
-        <select style={selectStyle} value={flagFilter} onChange={(e) => updateFilter(setFlagFilter, e.target.value as FlagFilter)}>
-          <option value="all">Flag: {flagFilterLabel[0]}</option>
-          <option value="issues">{flagFilterLabel[1]}</option>
-          <option value="clean">{flagFilterLabel[2]}</option>
-        </select>
+        {(tab !== 'dip' || analysis.allocationProvided) && (
+          <select style={selectStyle} value={flagFilter} onChange={(e) => updateFilter(setFlagFilter, e.target.value as FlagFilter)}>
+            <option value="all">Flag: {flagFilterLabel[0]}</option>
+            <option value="issues">{flagFilterLabel[1]}</option>
+            <option value="clean">{flagFilterLabel[2]}</option>
+          </select>
+        )}
         <div style={{ flex: 1 }} />
         <button
           type="button"
@@ -219,7 +221,7 @@ export default function ValidateRecordsTable({ analysis, onDownload }: ValidateR
           <table style={{ width: '100%', borderCollapse: 'collapse' }}>
             <thead>
               <tr>
-                {['LGA', 'Ward', 'Settlement Name', 'Team Code', 'Day of Activity', 'Team Code Validation'].map((h) => (
+                {['LGA', 'Ward', 'Settlement Name', 'Team Code', 'Day of Activity', ...(analysis.allocationProvided ? ['Team Code Validation'] : [])].map((h) => (
                   <th key={h} style={thStyle}>
                     {h}
                   </th>
@@ -234,9 +236,11 @@ export default function ValidateRecordsTable({ analysis, onDownload }: ValidateR
                   <td style={tdStyle}>{r.settlementName}</td>
                   <td style={tdStyle}>{r.teamCode}</td>
                   <td style={tdStyle}>{r.dayOfActivity}</td>
-                  <td style={tdStyle}>
-                    <Pill ok={r.teamCodeValidation === null} label={r.teamCodeValidation ?? 'OK'} />
-                  </td>
+                  {analysis.allocationProvided && (
+                    <td style={tdStyle}>
+                      <Pill ok={r.teamCodeValidation === null} label={r.teamCodeValidation ?? 'OK'} />
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>

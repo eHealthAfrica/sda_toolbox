@@ -1,17 +1,20 @@
 import io
+import re
 import logging
 import warnings
-from typing import Any
+from typing import Any, Iterable
 from pathlib import Path
 
-import psycopg2
 import pandas as pd
 import geopandas as gpd
 from fastapi import UploadFile
+from starlette.concurrency import run_in_threadpool
 from functools import cached_property
 from sqlalchemy import create_engine, text
 from pandas.errors import ParserError, ParserWarning
 
+from toolbox import input_notes
+from toolbox.csv_encoding import read_csv
 from toolbox.utils import Credential
 from toolbox.spatial_mgr import GeomColumns
 from toolbox.spatial_mgr import convert_to_geodata
@@ -95,18 +98,25 @@ class ReadTableData:
         if extension not in ['csv', 'xls', 'xlsx']:
             raise FileNotFound('missing file', f'{self.file_path} is not a valid file')
 
-        try:
-            if hasattr(self.file_path, 'filename'):
-                logging.info(f'Reading File: {self.file_path.filename}')
-                read_file = await self.file_path.read()
-                content = io.BytesIO(read_file)
-            else:
-                logging.info(f'Reading File: {self.file_path}')
-                content = self.file_path
+        if hasattr(self.file_path, 'filename'):
+            logging.info(f'Reading File: {self.file_path.filename}')
+            read_file = await self.file_path.read()
+            content = io.BytesIO(read_file)
+        else:
+            logging.info(f'Reading File: {self.file_path}')
+            content = self.file_path
 
+        # Parsing is CPU-bound pandas work. In a worker thread it no longer freezes every other
+        # request (health checks included) while a large file is read (hardening H7).
+        return await run_in_threadpool(self._parse, content, extension, sheet_name)
+
+    def _parse(self, content: Any, extension: str, sheet_name: str | int) -> pd.DataFrame | gpd.GeoDataFrame:
+        name = input_notes.display_name(self.file_path)
+        try:
             if extension == 'csv':
                 logging.info('Reading CSV File')
-                data = pd.read_csv(content)
+                # Not pd.read_csv: a file saved as Windows-1252 (curly apostrophes from Excel) is read, with a warning.
+                data = read_csv(content, name=name)
 
             else:
                 logging.info('Reading Excel File')
@@ -118,7 +128,11 @@ class ReadTableData:
 
         except (ParserError, ParserWarning) as e:
             logging.warning(f'Error: {e}. Attempting Alternate Solution...')
-            data = self.read_data_from_csv(content, self.has_coord) # noqa
+            if hasattr(content, 'seek'):
+                content.seek(0)  # the failed attempt already consumed the upload; read it again from the start
+            data = self.read_data_from_csv(content, self.has_coord, name) # noqa
+            # The tolerant read drops malformed rows without a word; say so (shown as a data warning).
+            input_notes.report_skipped_rows(content, len(data), name)
 
         if not self.has_coord:
             return data
@@ -127,11 +141,12 @@ class ReadTableData:
         return convert_to_geodata(data, geo_columns)
 
     @classmethod
-    def read_data_from_csv(cls, data: Any, is_tracks: bool):
+    def read_data_from_csv(cls, data: Any, is_tracks: bool, name: str | None = None):
         try:
             # Use pandas' optimized CSV reader with error handling
-            df = pd.read_csv(
+            df = read_csv(
                 data,
+                name=name,
                 on_bad_lines='skip', # or 'skip' depending on requirements
                 header=0,
                 low_memory=False
@@ -145,17 +160,26 @@ class ReadTableData:
 
 
 class ReadDBData(Reader):
+    """Reads one database table through a SQLAlchemy engine.
+
+    Every read goes through a SQLAlchemy connection. It used to hand pandas a raw psycopg2 connection,
+    which makes pandas emit "pandas only supports SQLAlchemy connectable..." on every call; whenever the
+    process's warning filter was set to raise, that warning became a 500 on /uuid_check, the GTS team
+    review and anything else that read a plain table (found by the canary). The engine is disposed after
+    each read, so no connection is left open per reader."""
+
     def __init__(self, db_table: str, is_spatial: bool, credential: Credential = None):
         self.credential = credential if credential else Credential()
         self.db_table = db_table
         self.is_spatial = is_spatial
         self.engine = create_engine(self.credential.connection_string)
-        self.connect = psycopg2.connect(**self.credential.__dict__)
-        self.cursor = self.connect.cursor()
         super().__init__(db_table)
 
-    def read_data(self, params: dict[str, Any]=None) -> pd.DataFrame | gpd.GeoDataFrame:
-        query = f'SELECT * FROM {self.db_table}'
+    def read_data(self, params: dict[str, Any]=None, columns: list[str] | None = None) -> pd.DataFrame | gpd.GeoDataFrame:
+        """`columns` limits the SELECT to those columns (all of them when omitted). They are names from our own code,
+        never user input; each is quoted as an identifier."""
+        selected = ", ".join('"' + column.replace('"', '""') + '"' for column in columns) if columns else '*'
+        query = f'SELECT {selected} FROM {self.db_table}'
         values = None
 
         if params:
@@ -164,22 +188,26 @@ class ReadDBData(Reader):
 
         logging.info(f'Reading Database Table: {self.db_table}')
 
-        query = text(query)
-        with self.engine.connect() as conn:
-            if self.is_spatial:
-                data: gpd.GeoDataFrame = gpd.read_postgis(sql=query, con=conn, geom_col=self.geo_col, params=values)
-                data.rename_geometry('geometry', inplace=True) if 'geom' in data.columns else None
+        try:
+            with self.engine.connect() as conn:
+                if self.is_spatial:
+                    query = text(query)
+                    data: gpd.GeoDataFrame = gpd.read_postgis(sql=query, con=conn, geom_col=self.geo_col, params=values)
+                    data.rename_geometry('geometry', inplace=True) if 'geom' in data.columns else None
 
-            else:
-                data: pd.DataFrame = pd.read_sql(query, self.connect, params=values)
+                else:
+                    # text() so the ':name' placeholders are bound here too (a plain string reached psycopg2 as-is).
+                    data: pd.DataFrame = pd.read_sql(text(query), conn, params=values)
 
-            if data.empty:
-                columns = ", ".join([col for col in params.keys()])
-                value_str = ", ".join(val for val in values)
-                raise NoRecordsFound(
-                    'No Records found', f'No Records in for {value_str} in {columns} in {self.db_table} was found')
+                if data.empty:
+                    columns = ", ".join([col for col in params.keys()]) if params else ""
+                    value_str = ", ".join(val for val in values) if params else ""
+                    raise NoRecordsFound(
+                        'No Records found', f'No Records in for {value_str} in {columns} in {self.db_table} was found')
 
-            return data
+                return data
+        finally:
+            self.engine.dispose()
 
     def record_exists(self, params: dict[str, Any]) -> bool:
         query = f'SELECT * FROM {self.db_table}'
@@ -189,27 +217,52 @@ class ReadDBData(Reader):
             fields_map, values = parse_read_parameters(params)
             query += f" WHERE {fields_map}"
 
-        res: pd.DataFrame = pd.read_sql(query, self.connect, params=values)
-        if res.empty:
-            return False
+        try:
+            with self.engine.connect() as conn:
+                res: pd.DataFrame = pd.read_sql(query, conn, params=values)
+        finally:
+            self.engine.dispose()
 
-        return True
+        return not res.empty
 
+    def existing_values(self, field: str, values: Iterable[str], chunk_size: int = 1000) -> set[str]:
+        """Return the subset of `values` already present in `self.db_table` (case-insensitive).
+
+        Uses one connection and chunks of `= ANY(:vals)` instead of one query and engine disposal per value."""
+        if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', field):
+            raise ValueError(f'Invalid field name: {field!r}')
+        distinct = list(dict.fromkeys(str(v) for v in values))
+        if not distinct:
+            return set()
+
+        stmt = text(f'SELECT DISTINCT LOWER({field}) FROM {self.db_table} WHERE LOWER({field}) = ANY(:vals)')
+        found_lower: set[str] = set()
+        try:
+            with self.engine.connect() as conn:
+                for i in range(0, len(distinct), chunk_size):
+                    chunk = [v.lower() for v in distinct[i:i + chunk_size]]
+                    rows = conn.execute(stmt, {'vals': chunk}).fetchall()
+                    found_lower.update(str(row[0]).lower() for row in rows if row and row[0] is not None)
+        finally:
+            self.engine.dispose()
+
+        return {v for v in distinct if v.lower() in found_lower}
 
     @cached_property
     def geo_col(self):
-        self.cursor.execute(
-            """
-            SELECT column_name
-            FROM information_schema.columns
-            WHERE table_name = %s
-            AND data_type = 'USER-DEFINED'
-            AND udt_name = 'geometry';
-            """,
-            (self.db_table,),
-        )
-
-        result = self.cursor.fetchone()
+        with self.engine.connect() as conn:
+            result = conn.execute(
+                text(
+                    """
+                    SELECT column_name
+                    FROM information_schema.columns
+                    WHERE table_name = :table_name
+                    AND data_type = 'USER-DEFINED'
+                    AND udt_name = 'geometry'
+                    """
+                ),
+                {'table_name': self.db_table},
+            ).fetchone()
 
         if result:
             geometry_column = result[0]
