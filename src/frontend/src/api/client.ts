@@ -699,9 +699,19 @@ export async function patchIncident(id: string, patch: IncidentPatch): Promise<I
  * as data rather than thrown; any other non-OK status (404 on a backend
  * without the route) rejects with ApiError.
  */
-export async function fetchReady(): Promise<ReadyReport> {
-  const response = await apiFetch(`${API_BASE_URL}/ready`)
+export async function fetchReady(init?: RequestInit): Promise<ReadyReport> {
+  const response = await apiFetch(`${API_BASE_URL}/ready`, init)
   if (response.status !== 503) await throwIfNotOk(response)
+  return response.json()
+}
+
+/**
+ * Calls GET /health: the process is up and answering (it does no other work). The start-up screen asks this
+ * first, with its own timeout through `init.signal`; anything but a 200 rejects.
+ */
+export async function fetchHealth(init?: RequestInit): Promise<{ status: string }> {
+  const response = await apiFetch(`${API_BASE_URL}/health`, init)
+  await throwIfNotOk(response)
   return response.json()
 }
 
