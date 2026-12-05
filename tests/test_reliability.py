@@ -1167,10 +1167,12 @@ class ReportEndpoint(unittest.TestCase):
         self.assertIn('sda_toolbox_reliability_30d_', disposition)
         self.assertTrue(disposition.endswith('.pdf"'))
         pages, text = self._text(resp.body)
-        # cover, 4 story slides, technical detail, one tools table: a short deck, not a stack of tables
-        self.assertEqual(pages, 7)
+        # cover, 5 story slides (one of them the progress against the previous 30 days), technical detail,
+        # one tools table: a short deck, not a stack of tables
+        self.assertEqual(pages, 8)
         self.assertIn('Reliability Report', text)
         self.assertIn('Last 30 days', text)
+        self.assertIn('Progress since the previous 30 days', text)
         self.assertIn('The short version', text)
         self.assertIn('What we did, and what is next', text)
         self.assertIn('H2H Validation', text)
@@ -1184,6 +1186,9 @@ class ReportEndpoint(unittest.TestCase):
         _, text90 = self._text(resp90.body)
         self.assertIn('Last 7 days', text7)
         self.assertIn('Last 90 days', text90)
+        # each report compares with the same number of days straight before it
+        self.assertIn('Progress since the previous 7 days', text7)
+        self.assertIn('Progress since the previous 90 days', text90)
         # 7d = today and the 6 days before it: 7 reach runs + 1 counted h2h failure => 7 of 8; the 40-day-old failure is out
         self.assertIn('87.5%', text7)
         self.assertNotIn('OldError', text7)
@@ -1194,7 +1199,8 @@ class ReportEndpoint(unittest.TestCase):
     def test_empty_database_still_gives_a_report(self):
         resp = self.r.jobs_report(window='30d')
         pages, text = self._text(resp.body)
-        self.assertEqual(pages, 7)
+        self.assertEqual(pages, 8)
+        self.assertIn('Nothing to compare yet', text)  # the progress slide, with no earlier period on record
         self.assertIn('no success rate to report', text.replace('\n', ' '))
         self.assertIn('No jobs ran in this window', text.replace('\n', ' '))
         self.assertIn('All clear', text)
@@ -1305,6 +1311,192 @@ class ReportEndpoint(unittest.TestCase):
         self.assertIn('Raised the memory limit', flat)
         self.assertIn('H2H keeps failing', flat)
         self.assertIn('High priority', flat)
+
+
+class PreviousPeriod(unittest.TestCase):
+    """compute_comparison: the chosen window next to the same-length window before it."""
+    NOW = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)  # 30d = 5 Nov..4 Dec, previous 30d = 6 Oct..4 Nov
+
+    def setUp(self):
+        reset()
+
+    def day(self, n, hour=9):
+        return datetime(2026, 12, 4, hour, 0, tzinfo=UTC) - timedelta(days=n)
+
+    def incident(self, iid, tool, opened, resolved=None):
+        with store.connect() as conn:
+            conn.execute('INSERT INTO incidents (id, tool, title, status, opened_at, resolved_at, failure_count) '
+                         'VALUES (?,?,?,?,?,?,1)', (iid, tool, f'{tool} problem', 'resolved' if resolved else 'open',
+                                                    opened.isoformat(), resolved.isoformat() if resolved else None))
+
+    def compare(self, window='30d', **kw):
+        with store.connect() as conn:
+            return stats.compute_comparison(conn, window=window, now=self.NOW, **kw)
+
+    def test_each_job_lands_in_exactly_one_window(self):
+        for i in range(10):
+            add_job(started=self.day(i))                       # this period
+        for i in range(4):
+            add_job(started=self.day(30 + i))                  # previous period
+        add_job(status='failed', category='code_error', started=self.day(31))
+        add_job(status='failed', category='code_error', started=self.day(2), source='canary')   # canary never counts
+        add_job(tool='edge', started=datetime(2026, 11, 5, 0, 0, tzinfo=UTC))                   # first moment of this period
+        add_job(tool='edge', status='failed', category='code_error',
+                started=datetime(2026, 11, 4, 23, 59, tzinfo=UTC))                              # last minute of the previous
+        out = self.compare()
+        cur, prev = out['current'], out['previous']
+        self.assertEqual((cur['overall']['total'], cur['overall']['failed_counted']), (11, 0))
+        self.assertEqual((prev['overall']['total'], prev['overall']['failed_counted']), (6, 2))
+        self.assertEqual(prev['overall']['success_rate'], round(4 / 6, 6))
+        self.assertEqual(cur['window']['from'][:10], '2026-11-05')
+        self.assertEqual((prev['window']['from'][:10], prev['window']['to'][:10]), ('2026-10-06', '2026-11-04'))
+        self.assertEqual((len(cur['daily']), len(prev['daily'])), (30, 30))
+
+    def test_7_and_90_day_windows_use_their_own_length(self):
+        add_job(started=self.day(1))
+        add_job(started=self.day(8))        # 7d: previous period (days 7-13); 90d: this period
+        add_job(started=self.day(100))      # 7d: older than both; 90d: previous period (days 90-179)
+        out7, out90 = self.compare('7d'), self.compare('90d')
+        self.assertEqual((out7['current']['overall']['total'], out7['previous']['overall']['total']), (1, 1))
+        self.assertEqual((out90['current']['overall']['total'], out90['previous']['overall']['total']), (2, 1))
+        self.assertEqual(out7['previous']['window']['days'], 7)
+        self.assertEqual(out90['previous']['window']['from'][:10], '2026-06-08')
+
+    def test_incident_repair_time_counts_in_the_window_it_was_resolved(self):
+        self.incident('a', 'reach', self.day(45), self.day(45) + timedelta(hours=4))      # fixed in the previous period
+        self.incident('b', 'h2h', self.day(32), self.day(32) + timedelta(days=3))         # opened before, fixed in this one
+        self.incident('c', 'reach', self.day(10), self.day(10) + timedelta(hours=1))
+        out = self.compare()
+        self.assertEqual((out['previous']['overall']['resolved_incidents'], out['previous']['overall']['mttr_seconds']),
+                         (1, 4 * 3600))
+        self.assertEqual((out['current']['overall']['resolved_incidents'], out['current']['overall']['mttr_seconds']),
+                         (2, (3 * 86400 + 3600) // 2))
+
+    def test_open_now_means_nothing_for_a_finished_window(self):
+        add_job(tool='h2h', label='H2H', status='failed', category='code_error', started=self.day(1))
+        add_job(tool='h2h', label='H2H', status='failed', category='code_error', started=self.day(40))
+        self.incident('o', 'h2h', self.day(1))
+        out = self.compare()
+        self.assertEqual(out['current']['overall']['open_incidents'], 1)
+        self.assertIsNone(out['previous']['overall']['open_incidents'])
+        self.assertTrue(all(t['open_incident_id'] is None for t in out['previous']['by_tool']))
+
+    def test_covered_days_say_how_much_of_the_earlier_period_is_on_record(self):
+        self.assertEqual(self.compare()['previous_covered_days'], 0)                  # nothing recorded at all
+        add_job(started=self.day(5))
+        self.assertEqual(self.compare()['previous_covered_days'], 0)                  # history starts inside this period
+        add_job(started=self.day(40))                                                 # 25 Oct, inside the previous period
+        self.assertEqual(self.compare()['previous_covered_days'], 11)                 # 25 Oct..4 Nov of 6 Oct..4 Nov
+        add_job(started=self.day(80))
+        self.assertEqual(self.compare()['previous_covered_days'], 30)
+        add_job(tool='canary', source='canary', started=self.day(200))
+        self.assertEqual(self.compare()['previous_covered_days'], 30)                 # canary history is not user history
+        self.assertEqual(self.compare(include_canary=True)['previous_covered_days'], 30)
+
+
+class ProgressWords(unittest.TestCase):
+    """The sentences and figures on the progress slide are plain functions of the two periods."""
+
+    @staticmethod
+    def period(completed, failed, mttr=None, fixed=0, tools=(), causes=(), below_days=0, days=30, excluded=0):
+        total = completed + failed + excluded
+        rate = round(completed / (completed + failed), 6) if completed + failed else None
+        daily = [{'date': f'2026-11-{i + 1:02d}', 'success_rate': 0.5 if i < below_days else 1.0} for i in range(days)]
+        return {'window': {'from': '2026-11-01T00:00:00+00:00', 'to': '2026-11-30T12:00:00+00:00', 'days': days},
+                'target': {'success_rate': 0.95},
+                'overall': {'total': total, 'completed': completed, 'failed_counted': failed, 'failed_excluded': excluded,
+                            'success_rate': rate, 'mttr_seconds': mttr, 'resolved_incidents': fixed, 'open_incidents': 0},
+                'by_tool': [{'tool': n, 'label': n.upper(), 'total': c + f, 'completed': c, 'failed_counted': f,
+                             'failed_excluded': 0, 'success_rate': round(c / (c + f), 6) if c + f else None,
+                             'p95_ms': 1000, 'last_failure_at': None, 'open_incident_id': None}
+                            for n, c, f in tools],
+                'by_category': [{'category': k, 'count': v, 'counted': True} for k, v in causes],
+                'daily': daily, 'top_causes': []}
+
+    def test_takeaway_says_better_worse_or_steady_and_notes_the_target(self):
+        from toolbox.job_tracker import report
+        prev = self.period(90, 10)
+        self.assertEqual(report.progress_takeaway(self.period(96, 4), prev),
+                         'Reliability improved by 6.0 points, from 90.0% to 96.0%. It is now above the 95% target.')
+        self.assertEqual(report.progress_takeaway(self.period(80, 20), self.period(97, 3)),
+                         'Reliability fell by 17.0 points, from 97.0% to 80.0%. It is now below the 95% target.')
+        self.assertEqual(report.progress_takeaway(self.period(900, 100), self.period(449, 51)),
+                         'Reliability held steady at 90.0%, the same as the previous 30 days.')
+        self.assertIn('nothing to compare', report.progress_takeaway(self.period(5, 0), self.period(0, 0)))
+        self.assertIn('nothing to compare', report.progress_takeaway(self.period(5, 0), None))
+        self.assertIn('cannot be compared', report.progress_takeaway(self.period(0, 0, excluded=3), self.period(5, 0)))
+
+    def test_rows_judge_each_measure_in_its_own_direction(self):
+        from toolbox.job_tracker import report
+        cur = self.period(96, 4, mttr=3600, fixed=3, below_days=2)
+        prev = self.period(90, 10, mttr=14400, fixed=1, below_days=6)
+        rows = {r['label']: r for r in report.progress_rows(cur, prev)}
+        self.assertEqual((rows['Success rate']['change'], rows['Success rate']['tone']), ('+6.0 pts, better', 'better'))
+        self.assertEqual((rows['Counted failures']['change'], rows['Counted failures']['tone']), ('-6 (-60%), better', 'better'))
+        self.assertEqual((rows['Days below target']['previous'], rows['Days below target']['current']), ('6', '2'))
+        self.assertEqual(rows['Time to fix']['change'], '3h faster')
+        self.assertEqual(rows['Incidents fixed']['change'], '+2 (+200%)')
+        self.assertEqual(rows['Jobs run']['tone'], 'same')                    # volume is neither good nor bad
+        worse = {r['label']: r for r in report.progress_rows(prev, cur)}
+        self.assertEqual((worse['Success rate']['change'], worse['Success rate']['tone']), ('-6.0 pts, worse', 'worse'))
+        self.assertEqual(worse['Time to fix']['change'], '3h slower')
+        self.assertEqual(worse['Time to fix']['tone'], 'worse')
+        # nothing fixed in either period: no division by zero, no made-up change
+        none = {r['label']: r for r in report.progress_rows(self.period(10, 0), self.period(10, 0))}
+        self.assertEqual((none['Time to fix']['change'], none['Incidents fixed']['change']), ('-', 'no change'))
+        self.assertEqual(none['Success rate']['change'], 'about the same')
+
+    def test_tool_movers_ignore_thin_samples_and_tiny_moves(self):
+        from toolbox.job_tracker import report
+        prev = self.period(0, 0, tools=[('a', 40, 10), ('b', 45, 5), ('c', 3, 1), ('d', 0, 1), ('e', 90, 10)])
+        cur = self.period(0, 0, tools=[('a', 48, 2), ('b', 40, 10), ('c', 10, 0), ('d', 20, 0), ('e', 90, 10), ('f', 30, 0)])
+        moves = report.tool_movers(cur, prev)
+        # c had 4 counted jobs and d had 1 in the earlier period, e did not move and f is new: none of them is a mover
+        self.assertEqual([m['label'] for m in moves['improved']], ['A'])
+        self.assertEqual([m['label'] for m in moves['slipped']], ['B'])
+        self.assertEqual(round(moves['improved'][0]['delta'], 2), 0.16)
+
+    def test_cause_moves_list_the_biggest_changes_first(self):
+        from toolbox.job_tracker import report
+        prev = self.period(0, 0, causes=[('code_error', 12), ('resource', 4), ('dependency', 1)])
+        cur = self.period(0, 0, causes=[('code_error', 3), ('resource', 4), ('dependency', 2), ('interrupted', 1)])
+        moves = report.cause_moves(cur, prev)
+        self.assertEqual([(m['label'], m['previous'], m['current']) for m in moves],
+                         [('Bug in the toolbox', 12, 3), ('A service was unavailable', 1, 2), ('Server restart', 0, 1)])
+
+    def test_notes_warn_about_partial_history_and_small_samples(self):
+        from toolbox.job_tracker import report
+        big, small = self.period(100, 5), self.period(8, 1)
+        self.assertEqual(report.progress_notes(big, self.period(90, 10), covered_days=30), [])
+        partial = report.progress_notes(big, self.period(90, 10), covered_days=12)
+        self.assertEqual(len(partial), 1)
+        self.assertIn('Records only cover 12 of the previous 30 days', partial[0])
+        few = report.progress_notes(big, small, covered_days=30)
+        self.assertEqual(len(few), 1)
+        self.assertIn('Few counted jobs', few[0])
+        self.assertEqual(report.progress_notes(big, self.period(0, 0), covered_days=0), [])   # nothing to caveat
+
+    def test_report_with_a_previous_period_draws_every_progress_part(self):
+        from toolbox.job_tracker import report
+        cur = self.period(96, 4, mttr=3600, fixed=2, below_days=1, causes=[('code_error', 3), ('resource', 1)],
+                          tools=[('a', 48, 2), ('b', 48, 2)])
+        prev = self.period(90, 10, mttr=14400, fixed=1, below_days=4, causes=[('code_error', 9), ('resource', 1)],
+                           tools=[('a', 40, 10), ('b', 50, 0)])
+        pdf = report.build_report_pdf(cur, [], [], None, previous_stats=prev, previous_covered_days=30)
+        pages, text = ReportEndpoint._text(pdf)
+        flat = text.replace('\n', ' ')
+        self.assertEqual(pages, 8)
+        self.assertIn('Progress since the previous 30 days', flat)
+        self.assertIn('+6.0 pts, better', flat)
+        self.assertIn('Tools that improved', flat)
+        self.assertIn('Tools that slipped', flat)
+        self.assertIn('Grey: previous 30 days', flat)                         # the overlay on the daily chart
+        self.assertIn('vs previous 30 days', flat)                            # the change on the summary card
+        self.assertIn('Previous', flat)                                       # the tools table column
+        # without a previous period the deck is exactly what it was before
+        plain_pages, plain = ReportEndpoint._text(report.build_report_pdf(cur, [], [], None))
+        self.assertEqual(plain_pages, 7)
+        self.assertNotIn('Progress since', plain)
 
 
 class UuidCacheStats(unittest.TestCase):

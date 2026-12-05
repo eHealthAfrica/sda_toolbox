@@ -10,7 +10,7 @@ from toolbox.job_tracker import alerts, health, joblog, report
 from toolbox.utils.upload_limit import max_upload_bytes
 from toolbox.job_tracker.incidents import IncidentError
 from toolbox.job_tracker.store import (
-    get_incidents, get_recent, get_run_by_client_id, get_stats, get_summary, patch_incident,
+    get_comparison, get_incidents, get_recent, get_run_by_client_id, get_stats, get_summary, patch_incident,
 )
 
 router = APIRouter()
@@ -52,10 +52,13 @@ def jobs_report(window: str = Query('30d', pattern='^(7d|30d|90d)$')) -> Respons
     """The Reliability page as a PDF in the eHealth Africa slide style: headline
     numbers against the target, success rate by day, failure causes, reliability
     by tool, crash causes, incidents, recent failures and backend readiness, all
-    over the chosen window (default the last 30 days). Built from the same
-    numbers as GET /jobs/stats, /incidents and /ready.
+    over the chosen window (default the last 30 days), and how each number moved
+    since the same-length window before it (the 30 days before the last 30; the
+    same for 7 and 90). Built from the same numbers as GET /jobs/stats,
+    /incidents and /ready.
     """
-    stats = get_stats(window=window)
+    comparison = get_comparison(window=window)
+    stats = comparison['current']
     start = report.parse_iso(stats['window']['from'])
 
     # Incidents that matter for this window: anything still unresolved, plus
@@ -79,7 +82,10 @@ def jobs_report(window: str = Query('30d', pattern='^(7d|30d|90d)$')) -> Respons
         ready = None
 
     now = datetime.now(timezone.utc)
-    pdf = report.build_report_pdf(stats, incidents, failed, ready, generated_at=now)
+    pdf = report.build_report_pdf(
+        stats, incidents, failed, ready, generated_at=now,
+        previous_stats=comparison['previous'], previous_covered_days=comparison['previous_covered_days'],
+    )
     filename = f'sda_toolbox_reliability_{window}_{now:%Y-%m-%d}.pdf'
     return Response(
         content=pdf,
