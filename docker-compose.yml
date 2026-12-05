@@ -33,11 +33,33 @@ services:
       dockerfile: Dockerfile
     image: sda-toolbox-api:local
     container_name: sda-toolbox-api
-    # Optional: the app boots without it (the healthcheck below checks exactly
-    # that), and database features stay inert until credentials are supplied.
-    env_file:
-      - path: .env
-        required: false
+    # Settings come in by NAME, taken from the environment the stack is started
+    # in. Every one is optional: the app boots without them (the healthcheck
+    # below checks exactly that), and database features stay inert until
+    # credentials are supplied. A name that is not set is simply left out of
+    # the container.
+    #   On a hosting platform: set them in the platform's environment
+    #   variable screen. Set USER explicitly too: many hosts already define a
+    #   USER of their own, and that would otherwise be handed to the app as
+    #   the database user.
+    #   On your own machine: put them in .env. docker-compose.override.yml
+    #   (loaded automatically by `docker compose up`) reads that file for the
+    #   app; this list is switched off there so a shell variable such as USER
+    #   cannot override the value in .env.
+    # This block is plain strings on purpose. Some platforms refuse the
+    # `env_file: - path: .env / required: false` long form ("source is not a
+    # usable path (got a dict)"), and .env is gitignored, so a copy of the
+    # repo that does not include it must still start.
+    environment:
+      - HOST
+      - PORT
+      - DB
+      - USER
+      - PASSWORD
+      - ALERT_WEBHOOK_URL
+      - SLO_TARGET
+      - MAX_UPLOAD_MB
+      - CORS_ALLOW_ORIGINS
     ports:
       - "8000:8000"
     volumes:

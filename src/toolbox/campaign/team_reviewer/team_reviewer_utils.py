@@ -2,8 +2,11 @@ from datetime import datetime, timedelta
 from typing import Literal
 import re
 
+import numpy as np
 import pandas as pd
 import geopandas as gpd
+import shapely
+from pyproj import Geod
 from shapely.geometry import Point
 from geopy.distance import geodesic
 
@@ -12,8 +15,12 @@ from toolbox.access.read import ReadDBData
 
 
 def create_unique_field(tracks_data: gpd.GeoDataFrame) -> pd.DataFrame:
-    tracks_data[f'unique_code'] = tracks_data.apply(
-        lambda row: f"{row['statename']}_{row['lganame']}_{row['wardname']}_{row['Team Code']}*{row['IMEI']}", axis=1)
+    # A list of f-strings, not apply(axis=1) (which builds a Series per row) or astype(str) (which keeps a blank
+    # as missing in pandas 3 rather than writing 'nan').
+    tracks_data['unique_code'] = [
+        f"{state}_{lga}_{ward}_{team}*{imei}" for state, lga, ward, team, imei in zip(*(
+            tracks_data[column].tolist() for column in ['statename', 'lganame', 'wardname', 'Team Code', 'IMEI']))
+    ]
     return tracks_data
 
 
@@ -128,6 +135,75 @@ def daily_team_analysis(location: int, grouper: tuple[str, datetime], group_trac
         location: [team_code, analysis_date, track_count, start_time, end_time, duration_mins, distance, area,
                    device_flag, work_rate_flag]
     }
+
+
+TEAM_DAY_COLUMNS = ['unique_code', 'analysis_date', 'track_count', 'start_time', 'end_time', 'duration_mins',
+                    'distance_meters', 'coverage_area_sqm', 'device_flag', 'work_rate_flag']
+_WGS84 = Geod(ellps='WGS84')
+
+
+def summarise_team_days(field_tracks: gpd.GeoDataFrame) -> pd.DataFrame:
+    """daily_team_analysis for every (unique_code, track_date) group at once, as one row per group in group order.
+
+    The values are the ones daily_team_analysis gives group by group; the work is done on whole arrays instead:
+    one projection for every point (not one per group), every step's geodesic distance in one pyproj call (the
+    same WGS84 geodesic geopy uses), and every group's convex hull in one shapely call.
+    """
+    grouped = field_tracks.groupby(by=['unique_code', 'track_date'])
+    sizes = grouped.size()
+    n_groups = len(sizes)
+    if n_groups == 0:
+        return pd.DataFrame(columns=TEAM_DAY_COLUMNS)
+
+    group_of_row = grouped.ngroup().to_numpy(dtype=float)  # NaN for a row whose key is missing (not in any group)
+    in_group = ~np.isnan(group_of_row)
+    group_of_row = np.where(in_group, group_of_row, -1).astype(np.int64)
+
+    # Each group's rows in time order. Within a group this is the same sort daily_team_analysis does
+    # (sort_values(['timestamp']), a quicksort over the group's rows in their original order), so points
+    # with the same timestamp come out in the same order and the distance is the same.
+    timestamps = field_tracks['timestamp'].values
+    rows_in_group = np.flatnonzero(in_group)
+    order = rows_in_group[np.argsort(group_of_row[rows_in_group], kind='stable')]
+    bounds = np.concatenate([[0], np.cumsum(sizes.to_numpy())])
+    for g in range(n_groups):
+        segment = order[bounds[g]:bounds[g + 1]]
+        order[bounds[g]:bounds[g + 1]] = segment[np.argsort(timestamps[segment], kind='quicksort')]
+
+    # Distance: consecutive Points of the same group, as covered_distance walks them.
+    geometry = field_tracks.geometry.to_numpy()
+    is_point = (shapely.get_type_id(geometry) == 0) & ~shapely.is_empty(geometry)
+    points = order[is_point[order]]
+    point_group = group_of_row[points]
+    same_group = point_group[1:] == point_group[:-1]
+    start, end = points[:-1][same_group], points[1:][same_group]
+    lon, lat = shapely.get_x(geometry), shapely.get_y(geometry)
+    _, _, step = _WGS84.inv(lon[start], lat[start], lon[end], lat[end])
+    distance = np.bincount(point_group[1:][same_group], weights=step, minlength=n_groups)
+
+    # Coverage area: convex hull of each group's points in the metric CRS coverage_area uses.
+    metric = field_tracks.geometry.to_crs(32632).to_numpy()
+    coords, geom_index = shapely.get_coordinates(metric, return_index=True)
+    coord_group = group_of_row[geom_index]
+    keep = coord_group >= 0
+    coords, coord_group = coords[keep], coord_group[keep]
+    area = np.zeros(n_groups)  # a group with no geometry at all keeps 0, as an empty union's hull has
+    if len(coord_group):
+        # shapely wants the indices to run 0..k-1 with no gaps, so number the groups that have points.
+        present, compact = np.unique(coord_group, return_inverse=True)
+        by_group = np.argsort(compact, kind='stable')
+        hulls = shapely.convex_hull(shapely.multipoints(coords[by_group], indices=compact[by_group]))
+        area[present] = shapely.area(hulls)
+
+    first, last = grouped['timestamp'].min(), grouped['timestamp'].max()
+    rows = {}
+    for g, ((team_code, analysis_date), track_count) in enumerate(sizes.items()):
+        start_time, end_time = first.iat[g], last.iat[g]
+        duration_mins = (end_time - start_time).total_seconds() / 60
+        rows[g] = [team_code, analysis_date, int(track_count), start_time, end_time, duration_mins,
+                   float(distance[g]), float(area[g]), flag_tracks_duration_ratio(int(track_count), duration_mins),
+                   work_indicators_assessment(float(distance[g]), duration_mins)]
+    return pd.DataFrame.from_dict(rows, orient='index', columns=TEAM_DAY_COLUMNS)
 
 
 def missing_workday_analysis(workdays: int, activity_days: int, start_date: datetime):

@@ -1,0 +1,15 @@
+# Local development only. `docker compose up` merges this file into docker-compose.yml
+# automatically, so on your own machine the app reads its settings from .env exactly as
+# before. A platform that deploys from docker-compose.yml alone never sees this file, and
+# supplies the settings through its own environment variable screen instead (see the
+# `environment:` list in docker-compose.yml).
+#
+# Needs Docker Compose 2.24 or newer (both `required: false` and `!reset` came in 2.24).
+services:
+  app:
+    # Drop the by-name list from docker-compose.yml: it would let a shell variable such as
+    # USER override the value in .env.
+    environment: !reset []
+    env_file:
+      - path: .env
+        required: false

@@ -1,18 +1,20 @@
-from itertools import permutations, chain
+from itertools import chain
+from collections import defaultdict
 from collections.abc import Iterable
 from functools import lru_cache
 from typing import Literal
-import concurrent.futures
 from enum import Enum
 import logging
 import re
 
+import numpy as np
 import pandas as pd
 from tqdm import tqdm
 from fuzzywuzzy import fuzz
 from geopy.distance import geodesic
+from rapidfuzz import process as rf_process
+from rapidfuzz.distance import Indel
 
-from toolbox import CPU_COUNT
 from toolbox.utils import timer
 from toolbox.configs import CONFIG
 from toolbox.mlos import get_admin_col
@@ -51,19 +53,11 @@ def flatten_issues_data(data: list[list[tuple[str, ...]]]):
 
 
 def group_settlement_by_admin(master_data: pd.DataFrame, unique_col: str)-> list[list[str]]:
-    state, lga_col, ward_col  = [get_admin_col(master_data, lvl) for lvl in ['state', 'lga', 'ward']]
-    master_data['ward_code'] = master_data.apply(lambda row: f"{row[lga_col]}_{row[ward_col]}", axis=1)
-    admin_column = "ward_code"
+    _state, lga_col, ward_col  = [get_admin_col(master_data, lvl) for lvl in ['state', 'lga', 'ward']]
+    # f-strings, not astype(str): pandas 3 keeps a blank as missing there, and groupby would drop the settlement.
+    master_data['ward_code'] = [f"{lga}_{ward}" for lga, ward in zip(master_data[lga_col].tolist(), master_data[ward_col].tolist())]
 
-    master_data_admin_grouping: list[pd.DataFrame] = [
-        group for _, group
-        in master_data.groupby(admin_column)
-    ]
-
-    return [
-        ward[unique_col].tolist() for ward
-        in master_data_admin_grouping
-    ]
+    return [ward.tolist() for _, ward in master_data.groupby('ward_code')[unique_col]]
 
 
 def parse_unique_settlement_name(record: str):
@@ -81,9 +75,82 @@ def parse_unique_settlement_name(record: str):
     return record.split('_')[-1]
 
 
+SUFFIX_PATTERN = re.compile(
+    r'\b(?:[A-Z]|[1-9]|(?=[MDCLXVI])M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3}))\b', re.IGNORECASE)
+
+
+@lru_cache(maxsize=None)
 def has_suffix(text: str) -> bool:
-    pattern = r'\b(?:[A-Z]|[1-9]|(?=[MDCLXVI])M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3}))\b'
-    return bool(re.search(pattern, text, re.IGNORECASE))
+    return bool(SUFFIX_PATTERN.search(text))
+
+
+# How fuzzywuzzy's token_sort_ratio prepares a name (utils.full_process with force_ascii, then tokens sorted):
+# drop the characters 128-255, turn every non-word character into a space, lower-case, strip.
+_LATIN1_HIGH = dict.fromkeys(range(128, 256))
+_NON_WORD = re.compile(r"(?ui)\W")
+
+# Rows of a ward's score matrix computed at a time: bounds memory to CHUNK_ROWS x ward size for a huge ward.
+CHUNK_ROWS = 2048
+
+
+@lru_cache(maxsize=None)
+def _token_sort_key(name: str) -> str:
+    text = _NON_WORD.sub(' ', name.translate(_LATIN1_HIGH)).lower().strip()
+    return ' '.join(sorted(text.split()))
+
+
+def token_sort_scores(keys_a: list[str], keys_b: list[str]) -> np.ndarray:
+    """fuzz.token_sort_ratio for every (a, b) pair of already-prepared keys (see _token_sort_key), as an int matrix.
+
+    Gives the same scores as fuzzywuzzy with python-Levenshtein, whose ratio is the normalised Indel similarity
+    1 - distance / (len a + len b), rounded half-to-even; equal keys score 100 (even when both are empty) and an
+    empty key against a non-empty one scores 0. rapidfuzz computes the distances in C, across all cores.
+    """
+    distance = rf_process.cdist(keys_a, keys_b, scorer=Indel.distance, dtype=np.int32, workers=-1)
+    len_a = np.fromiter(map(len, keys_a), dtype=np.int64, count=len(keys_a))[:, None]
+    len_b = np.fromiter(map(len, keys_b), dtype=np.int64, count=len(keys_b))[None, :]
+    with np.errstate(divide='ignore', invalid='ignore'):
+        scores = np.rint(100 * (1 - distance / (len_a + len_b)))
+    scores[(len_a == 0) | (len_b == 0)] = 0
+
+    ids = {}
+    ids_a = np.array([ids.setdefault(k, len(ids)) for k in keys_a])[:, None]
+    ids_b = np.array([ids.setdefault(k, len(ids)) for k in keys_b])[None, :]
+    scores[ids_a == ids_b] = 100
+    return scores.astype(np.int32)
+
+
+def find_similar_pairs(names: list[str], threshold: int) -> list[tuple[int, int, int]]:
+    """Every (i, j, score) with i < j that direct_compare_settlements would call a duplicate, in (i, j) order.
+
+    That is: the same name (score 100), or, when neither name has a suffix, a token_sort_ratio of at least
+    `threshold`. Only the names without a suffix are scored, a block of rows at a time.
+    """
+    found: list[tuple[int, int, int]] = []
+
+    by_name: dict[str, list[int]] = defaultdict(list)
+    for index, name in enumerate(names):
+        by_name[name].append(index)
+    for indexes in by_name.values():
+        found.extend((i, j, 100) for n, i in enumerate(indexes) for j in indexes[n + 1:])
+
+    candidates = np.array([i for i, name in enumerate(names) if not has_suffix(name)], dtype=np.int64)
+    if len(candidates) >= 2:
+        keys = [_token_sort_key(names[i]) for i in candidates]
+        for start in range(0, len(candidates), CHUNK_ROWS):
+            stop = min(start + CHUNK_ROWS, len(candidates))
+            scores = token_sort_scores(keys[start:stop], keys[start:])
+            rows, cols = np.nonzero(scores >= threshold)
+            cols_abs = cols + start
+            keep = cols_abs > rows + start
+            rows, cols, cols_abs = rows[keep], cols[keep], cols_abs[keep]
+            for r, c, ca in zip(rows.tolist(), cols.tolist(), cols_abs.tolist()):
+                i, j = int(candidates[r + start]), int(candidates[ca])
+                if names[i] != names[j]:  # the same name was already listed above
+                    found.append((i, j, int(scores[r, c])))
+
+    found.sort(key=lambda item: (item[0], item[1]))
+    return found
 
 
 @lru_cache
@@ -157,34 +224,59 @@ def get_sources_unrefined(df: pd.DataFrame, unique_col: str, *pair) -> list[str]
     return [_source_text(source_1), _source_text(source_2)]
 
 
-def review_ward_settlement_for_duplicates(
-        pairing: Iterable, master_data: pd.DataFrame,
-        unique_col: str, geo_cols: GeomColumns | None, threshold: int, cross_ref: bool)-> list | None:
+class SettlementLookup:
+    """The rows, coordinates and sources of each unique code, read from the dataset once.
 
+    Looking these up with a boolean mask per pair scanned the whole dataset every time a pair matched.
+    The values and their order are the same as those scans gave: every row with the code, in row order.
+    """
+
+    def __init__(self, data: pd.DataFrame, unique_col: str, geo_cols: GeomColumns | None, cross_ref: bool):
+        self._rows: dict[str, list[int]] = defaultdict(list)
+        for position, code in enumerate(data[unique_col].tolist()):
+            self._rows[code].append(position)
+        self._coords = (data[[geo_cols.latitude, geo_cols.longitude]].values.tolist()
+                        if geo_cols is not None else None)
+        self._sources = data['Source'].tolist() if cross_ref and 'Source' in data.columns else None
+
+    def _positions(self, code_1: str, code_2: str) -> list[int]:
+        if code_1 == code_2:
+            return self._rows.get(code_1, [])
+        return sorted(self._rows.get(code_1, []) + self._rows.get(code_2, []))
+
+    def coords(self, code_1: str, code_2: str) -> list[list[float]]:
+        return [self._coords[p] for p in self._positions(code_1, code_2)]
+
+    def sources(self, code_1: str, code_2: str) -> list[str]:
+        if self._sources is None:
+            raise DataError('Missing attribute', "Data is missing 'Source' Field")
+        return [_source_text(self._sources[p] for p in self._rows.get(code, [])) for code in (code_1, code_2)]
+
+
+def review_ward_settlement_for_duplicates(
+        ward_codes: list[str], lookup: SettlementLookup,
+        geo_cols: GeomColumns | None, threshold: int, cross_ref: bool)-> list | None:
+    """Compare every pair of settlements in one ward (each pair once, in ward order) and review the similar ones."""
+    if len(ward_codes) < 2:
+        return None
+
+    names = [parse_unique_settlement_name(code) for code in ward_codes]
     checked_pair = []
     reviewed = set()
-    skipped = 0
-    for pair in tqdm(list(pairing), desc="Comparing Ward Settlement Pairs"):
-        pair = list(pair)
-        if (pair[1], pair[0]) in reviewed:
-            skipped += 1
+    for i, j, score in find_similar_pairs(names, threshold):
+        pair = [ward_codes[i], ward_codes[j]]
+        # A code repeated in the ward (flagged by the input checks) would otherwise list the same pair again.
+        if (pair[0], pair[1]) in reviewed or (pair[1], pair[0]) in reviewed:
             continue
 
-        settlements = [parse_unique_settlement_name(element) for element in pair]
-        threshold = threshold if threshold else CONFIG['THRESHOLDS']['INTRA-WARD']
-        duplicate_type, score = direct_compare_settlements(*settlements, threshold=threshold)
-        if duplicate_type == DuplicateType.NOT_DUPLICATE:
-            continue
-
-        sources = get_sources_unrefined(master_data, unique_col, pair) if cross_ref else [None, None]
+        sources = lookup.sources(*pair) if cross_ref else [None, None]
         if geo_cols is None:
             pair += ['Duplicate Review', score, None] + sources
             checked_pair.append(pair)
             reviewed.add((pair[0], pair[1]))
             continue
 
-        coords: list[list[float]] = master_data.loc[
-            master_data[unique_col].isin(pair), [geo_cols.latitude, geo_cols.longitude]].values.tolist()
+        coords: list[list[float]] = lookup.coords(*pair)
         if not coords_are_valid(coords):
             pair += ['Duplicate Review', score, None] + sources
             checked_pair.append(pair)
@@ -218,27 +310,17 @@ def duplicate_deep_search_protocol(
         logging.info('Using similarity protocol for duplicate search')
 
         unique_ward_grouping: list[list] = group_settlement_by_admin(dataset, unique_admin_col)
-        permutation_ward_settlement_grouping = [
-            permutations(admin_group, 2) for admin_group
-            in unique_ward_grouping
-        ]
-
         geom_cols = geom_cols if geom_cols.latitude is not None else None
+        if any(len(ward) >= 2 for ward in unique_ward_grouping):
+            threshold = threshold if threshold else CONFIG['THRESHOLDS']['INTRA-WARD']
+        lookup = SettlementLookup(dataset, unique_admin_col, geom_cols, cross_reference)
 
-        checked = []
-        with concurrent.futures.ThreadPoolExecutor(max_workers=CPU_COUNT) as executor:
-            futures = [
-                executor.submit(
-                    review_ward_settlement_for_duplicates, ward_pair, dataset,
-                    unique_admin_col, geom_cols, threshold, cross_reference
-                )
-
-                for ward_pair in permutation_ward_settlement_grouping
-            ]
-
-            for future in concurrent.futures.as_completed(futures):
-                result = future.result()
-                checked.append(result)
+        # One ward at a time: the name scoring inside each ward already runs in C across every core (a thread
+        # per ward only contended for the GIL).
+        checked = [
+            review_ward_settlement_for_duplicates(ward, lookup, geom_cols, threshold, cross_reference)
+            for ward in tqdm(unique_ward_grouping, desc="Comparing Ward Settlement Pairs")
+        ]
 
         final_checked = [data for data in checked if data is not None]
         if not final_checked:

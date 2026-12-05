@@ -411,10 +411,10 @@ def create_review_datasets(
 
     for data_name, data in source_datasets.items():
         admin_cols = AdminColumns.create_by_search(data)
+        data = standardize_admin(data, admin_cols)
         if data_name != 'mlos':
             data = subset_datasets(data, admin_cols, places)
 
-        data = standardize_admin(data, admin_cols)
         geo_cols = GeomColumns.get_geom_cols(data, True)
         geo_data = convert_to_geodata(data, geo_cols)
         dataset: ReviewDataSet = ReviewDataSet(
@@ -492,12 +492,12 @@ if __name__ == '__main__':
     import openpyxl
     import asyncio
     folder = 'C:\\Workspace\\NEOC\\NIPDs\\NOV ROUND\\Analysis'
-    baseline_settlement_file = f"{folder}\\20261023_Final Settlements List for November 2026 Campaign_v9.csv"
+    baseline_settlement_file = r"C:\Workspace\NEOC\MLOS\13.2 Prep\Kebbi_MLoS_v13.1.csv"
     baseline_df = pd.read_csv(baseline_settlement_file)
     # cols = ['unique_code', 'STATE', 'LGA', 'WARD', 'SETTLEMENTS', 'LATITUDE', 'LONGITUDE']
-    baseline_df = baseline_df.loc[baseline_df['State'].str.lower()=='kaduna']
+    # baseline_df = baseline_df.loc[baseline_df['State'].str.lower()=='kaduna']
     tracks_data = gpd.read_file(f"{folder}\\GIS\\Tracks.gpkg")
-    previous_camp_file = fr"{folder}\Submissions\November 2026 NIPDs Campaign Submission v3.xlsx"
+    previous_camp_file = r"C:\Users\enyinnaya.nwaiwu\Downloads\KEBBI_NOV_SEC_DATA (1).xlsx"
     rounds = openpyxl.load_workbook(previous_camp_file).sheetnames
     campaign_datasets: dict[str, pd.DataFrame] = {}
     for camp_round in tqdm(rounds, desc='Reading Datasets', total=len(rounds)):

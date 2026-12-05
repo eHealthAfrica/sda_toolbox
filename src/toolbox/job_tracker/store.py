@@ -369,6 +369,12 @@ def get_stats(window: str = '30d', tool: Optional[str] = None, include_canary: b
         return stats.compute_stats(conn, window=window, tool=tool, include_canary=include_canary)
 
 
+def get_comparison(window: str = '30d', tool: Optional[str] = None, include_canary: bool = False) -> dict[str, Any]:
+    """The window and the same-length window before it (see stats.compute_comparison)."""
+    with _connect() as conn:
+        return stats.compute_comparison(conn, window=window, tool=tool, include_canary=include_canary)
+
+
 def get_incidents(status: str = 'all', tool: Optional[str] = None, limit: int = 50) -> list[dict[str, Any]]:
     with _connect() as conn:
         return incidents.list_incidents(conn, status=status, tool=tool, limit=limit)

@@ -20,6 +20,12 @@ from toolbox.job_tracker.classify import is_counted
 #   window        = the last N whole UTC calendar days including today, so
 #                   "30d" is exactly 30 daily bars on the chart.
 #   p50/p95       = of the run time of COMPLETED jobs in the window.
+#   previous      = the same number of whole days straight before the window
+#                   (the 30 days before the last 30, and likewise for 7 and
+#                   90). compute_comparison() returns both so the downloadable
+#                   report can show progress. Jobs and resolved incidents are
+#                   cut off at the end of the window, so a past window never
+#                   counts anything that happened after it.
 #
 # The window's jobs are read once and summed in Python. A 90-day window on
 # this instance is a few thousand rows at most, and keeping the arithmetic
@@ -83,11 +89,12 @@ def compute_stats(
     now = now or datetime.now(timezone.utc)
     first_day = now.date() - timedelta(days=days - 1)
     start = datetime(first_day.year, first_day.month, first_day.day, tzinfo=timezone.utc)
+    end = start + timedelta(days=days)  # midnight after the window's last day (exclusive)
 
     conn.row_factory = sqlite3.Row
 
-    where = ["status != 'active'", 'started_at >= ?']
-    params: list[Any] = [start.isoformat()]
+    where = ["status != 'active'", 'started_at >= ?', 'started_at < ?']
+    params: list[Any] = [start.isoformat(), end.isoformat()]
     if tool:
         where.append('tool = ?')
         params.append(tool)
@@ -171,7 +178,8 @@ def compute_stats(
     ).fetchall()
     open_by_tool = {r['tool']: r['id'] for r in open_rows}  # newest unresolved wins
 
-    res_where, res_params = ["status = 'resolved'", 'resolved_at >= ?'], [start.isoformat()]
+    res_where = ["status = 'resolved'", 'resolved_at >= ?', 'resolved_at < ?']
+    res_params = [start.isoformat(), end.isoformat()]
     if tool:
         res_where.append('tool = ?')
         res_params.append(tool)
@@ -243,3 +251,41 @@ def compute_stats(
         'top_causes': top_causes,
     }
 
+
+
+def compute_comparison(
+    conn: sqlite3.Connection,
+    window: str = '30d',
+    tool: Optional[str] = None,
+    include_canary: bool = False,
+    now: Optional[datetime] = None,
+) -> dict[str, Any]:
+    """The chosen window next to the same-length window straight before it.
+
+    Returns {'current', 'previous', 'previous_covered_days'}. Both stats dicts
+    have the shape compute_stats() returns. In 'previous', open_incidents and
+    each tool's open_incident_id are None: "open right now" says nothing about
+    a window that has ended. previous_covered_days is how many of the previous
+    window's days fall on or after the first recorded job, so a report can say
+    when the earlier period is only partly on record (a 90-day comparison on an
+    instance that is 100 days old is the usual case)."""
+    now = now or datetime.now(timezone.utc)
+    current = compute_stats(conn, window=window, tool=tool, include_canary=include_canary, now=now)
+    days = WINDOWS[window]
+    current_start = datetime.fromisoformat(current['window']['from'])
+    # One second before the current window opens is the last moment of the previous one.
+    previous = compute_stats(conn, window=window, tool=tool, include_canary=include_canary,
+                             now=current_start - timedelta(seconds=1))
+    previous['overall']['open_incidents'] = None
+    for entry in previous['by_tool']:
+        entry['open_incident_id'] = None
+
+    sql = 'SELECT MIN(started_at) FROM jobs' + ('' if include_canary else " WHERE source = 'user'")
+    earliest = conn.execute(sql).fetchone()[0]
+    covered = 0
+    if earliest:
+        previous_start = datetime.fromisoformat(previous['window']['from']).date()
+        previous_end = current_start.date() - timedelta(days=1)
+        first_recorded = datetime.fromisoformat(earliest).date()
+        covered = max(0, min(days, (previous_end - max(first_recorded, previous_start)).days + 1))
+    return {'current': current, 'previous': previous, 'previous_covered_days': covered}

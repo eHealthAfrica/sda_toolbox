@@ -508,6 +508,178 @@ def actions_takeaway(incidents: list[dict]) -> str:
     return line
 
 
+# --- progress against the previous period ----------------------------------------------
+# The same maths for a 7, 30 or 90 day report: `previous` is the stats of the
+# same number of days straight before the window (stats.compute_comparison). All
+# plain functions of the two dicts, so the wording is tested without a PDF.
+
+SAME_POINTS = 0.005        # a success-rate move of half a point or less counts as "about the same"
+MIN_RUNS_FOR_TOOL_MOVE = 5  # a tool needs this many counted jobs in BOTH periods to be called a mover
+SMALL_SAMPLE = 20          # fewer counted jobs than this in either period: read the change with care
+GREY = HexColor('#9AA5B1')
+
+
+def has_previous(previous: Optional[dict]) -> bool:
+    return bool(previous) and previous['overall']['total'] > 0
+
+
+def _runs(stats: dict) -> int:
+    return stats['overall']['completed'] + stats['overall']['failed_counted']
+
+
+def _judge(delta: Optional[float], lower_is_better: bool = False, tolerance: float = 0.0) -> str:
+    """'better', 'worse' or 'same' for a change, given which direction is good."""
+    if delta is None or abs(delta) <= tolerance:
+        return 'same'
+    good = delta < 0 if lower_is_better else delta > 0
+    return 'better' if good else 'worse'
+
+
+def format_points(delta: Optional[float]) -> str:
+    """A difference between two rates, in percentage points: 0.032 -> '+3.2 pts'."""
+    return '-' if delta is None else f'{delta * 100:+.1f} pts'
+
+
+def _count_change(current: int, previous: int) -> str:
+    delta = current - previous
+    if delta == 0:
+        return 'no change'
+    text = f'{delta:+,}'
+    return f'{text} ({delta / previous * 100:+.0f}%)' if previous else text
+
+
+def days_below_target(stats: dict) -> int:
+    target = stats['target']['success_rate']
+    return len([d for d in _days_with_rate(stats) if d['success_rate'] < target])
+
+
+def progress_rows(current: dict, previous: dict) -> list[dict]:
+    """The table on the progress slide. Each row: label, previous, current (both
+    ready to print), change (printed, with the direction in words) and tone
+    ('better', 'worse' or 'same'; 'same' also for measures with no good side)."""
+    cur, prev = current['overall'], previous['overall']
+    rows = []
+
+    c_rate, p_rate = cur['success_rate'], prev['success_rate']
+    if c_rate is None or p_rate is None:
+        rows.append({'label': 'Success rate', 'previous': format_pct(p_rate), 'current': format_pct(c_rate),
+                     'change': '-', 'tone': 'same'})
+    else:
+        delta = c_rate - p_rate
+        tone = _judge(delta, tolerance=SAME_POINTS)
+        change = 'about the same' if tone == 'same' else f'{format_points(delta)}, {tone}'
+        rows.append({'label': 'Success rate', 'previous': format_pct(p_rate), 'current': format_pct(c_rate),
+                     'change': change, 'tone': tone})
+
+    delta = cur['failed_counted'] - prev['failed_counted']
+    tone = _judge(delta, lower_is_better=True)
+    rows.append({'label': 'Counted failures', 'previous': f"{prev['failed_counted']:,}",
+                 'current': f"{cur['failed_counted']:,}",
+                 'change': _count_change(cur['failed_counted'], prev['failed_counted'])
+                 + ('' if tone == 'same' else f', {tone}'), 'tone': tone})
+
+    c_days, p_days = days_below_target(current), days_below_target(previous)
+    tone = _judge(c_days - p_days, lower_is_better=True)
+    rows.append({'label': 'Days below target', 'previous': f'{p_days:,}', 'current': f'{c_days:,}',
+                 'change': _count_change(c_days, p_days) + ('' if tone == 'same' else f', {tone}'), 'tone': tone})
+
+    c_fix, p_fix = cur['mttr_seconds'], prev['mttr_seconds']
+    if c_fix is None or p_fix is None:
+        change, tone = '-', 'same'
+    else:
+        gap = c_fix - p_fix
+        tone = _judge(gap, lower_is_better=True, tolerance=max(60, 0.1 * p_fix))
+        change = 'about the same' if tone == 'same' else f"{format_seconds(abs(gap))} {'faster' if gap < 0 else 'slower'}"
+    rows.append({'label': 'Time to fix', 'previous': format_seconds(p_fix), 'current': format_seconds(c_fix),
+                 'change': change, 'tone': tone})
+
+    rows.append({'label': 'Incidents fixed', 'previous': f"{prev['resolved_incidents']:,}",
+                 'current': f"{cur['resolved_incidents']:,}",
+                 'change': _count_change(cur['resolved_incidents'], prev['resolved_incidents']), 'tone': 'same'})
+    rows.append({'label': 'Jobs run', 'previous': f"{prev['total']:,}", 'current': f"{cur['total']:,}",
+                 'change': _count_change(cur['total'], prev['total']), 'tone': 'same'})
+    return rows
+
+
+def tool_rate_change(current_tool: dict, previous_tool: Optional[dict]) -> Optional[float]:
+    """A tool's success-rate move, or None when it cannot be called a real move:
+    either period has no rate, or ran fewer than MIN_RUNS_FOR_TOOL_MOVE counted
+    jobs (one failed job in the earlier period would otherwise read as 0%)."""
+    if not previous_tool or current_tool['success_rate'] is None or previous_tool['success_rate'] is None:
+        return None
+    runs = lambda t: t.get('completed', 0) + t.get('failed_counted', 0)  # noqa: E731
+    if min(runs(current_tool), runs(previous_tool)) < MIN_RUNS_FOR_TOOL_MOVE:
+        return None
+    return current_tool['success_rate'] - previous_tool['success_rate']
+
+
+def tool_movers(current: dict, previous: dict, limit: int = 2) -> dict[str, list[dict]]:
+    """Tools whose success rate moved by more than half a point and that ran at
+    least MIN_RUNS_FOR_TOOL_MOVE counted jobs in both periods (so one job
+    cannot swing a tool from 100% to 50%): the biggest improvements and slips."""
+    before = {t['tool']: t for t in previous['by_tool']}
+    moves = []
+    for tool in current['by_tool']:
+        old = before.get(tool['tool'])
+        delta = tool_rate_change(tool, old)
+        if delta is None or abs(delta) <= SAME_POINTS:
+            continue
+        moves.append({'label': tool['label'] or tool['tool'], 'previous': old['success_rate'],
+                      'current': tool['success_rate'], 'delta': delta})
+    return {
+        'improved': sorted((m for m in moves if m['delta'] > 0), key=lambda m: (-m['delta'], m['label']))[:limit],
+        'slipped': sorted((m for m in moves if m['delta'] < 0), key=lambda m: (m['delta'], m['label']))[:limit],
+    }
+
+
+def cause_moves(current: dict, previous: dict, limit: int = 3) -> list[dict]:
+    """Counted failure causes whose number changed, biggest change first."""
+    now_counts = {c['category']: c['count'] for c in current['by_category'] if c['counted']}
+    before = {c['category']: c['count'] for c in previous['by_category'] if c['counted']}
+    moves = [{'label': plain_label(k), 'previous': before.get(k, 0), 'current': now_counts.get(k, 0)}
+             for k in set(now_counts) | set(before) if now_counts.get(k, 0) != before.get(k, 0)]
+    moves.sort(key=lambda m: (-abs(m['current'] - m['previous']), m['label']))
+    return moves[:limit]
+
+
+def progress_takeaway(current: dict, previous: Optional[dict]) -> str:
+    days = current['window']['days']
+    if not has_previous(previous):
+        return f'No jobs were recorded in the previous {days} days, so there is nothing to compare with yet.'
+    c_rate, p_rate = current['overall']['success_rate'], previous['overall']['success_rate']
+    if c_rate is None or p_rate is None:
+        return 'One of the two periods had no counted jobs, so the success rates cannot be compared.'
+    target = current['target']['success_rate']
+    delta = c_rate - p_rate
+    if abs(delta) <= SAME_POINTS:
+        line = f'Reliability held steady at {format_pct(c_rate)}, the same as the previous {days} days.'
+    elif delta > 0:
+        line = f'Reliability improved by {delta * 100:.1f} points, from {format_pct(p_rate)} to {format_pct(c_rate)}.'
+    else:
+        line = f'Reliability fell by {abs(delta) * 100:.1f} points, from {format_pct(p_rate)} to {format_pct(c_rate)}.'
+    if p_rate < target <= c_rate:
+        line += f' It is now above the {format_pct(target, 0)} target.'
+    elif c_rate < target <= p_rate:
+        line += f' It is now below the {format_pct(target, 0)} target.'
+    return line
+
+
+def progress_notes(current: dict, previous: Optional[dict], covered_days: Optional[int] = None) -> list[str]:
+    """Caveats to print under the table: an earlier period that is only partly on
+    record, or one with so few jobs that a change means little."""
+    if not has_previous(previous):
+        return []
+    days = current['window']['days']
+    notes = []
+    if covered_days is not None and covered_days < days:
+        notes.append(f'Records only cover {covered_days} of the previous {days} days, so the earlier period is incomplete.')
+    before, now = _runs(previous), _runs(current)
+    if min(before, now) < SMALL_SAMPLE:
+        notes.append(f'Few counted jobs ran in one of the periods ({before:,} before, {now:,} now), '
+                     'so read the change with care.')
+    return notes
+
+
 # --- the slides -----------------------------------------------------------------
 
 def _band(rep: _Report, x: float, y: float, w: float, text: str, h: float = 30, size: float = 9) -> None:
@@ -542,7 +714,7 @@ def _rate_bar(rep: _Report, x: float, y: float, w: float, rate: Optional[float],
     c.line(x + w * target, y - 3, x + w * target, y + 10)
 
 
-def _page_summary(rep: _Report, stats: dict) -> None:
+def _page_summary(rep: _Report, stats: dict, previous: Optional[dict] = None) -> None:
     pen = rep.pen
     overall, target = stats['overall'], stats['target']['success_rate']
     days = stats['window']['days']
@@ -561,6 +733,12 @@ def _page_summary(rep: _Report, stats: dict) -> None:
     big_h = 124
     pen.card(MARGIN, area_top - big_h, left_w, big_h, fill=white)
     pen.text(MARGIN + 16, area_top - 22, 'SUCCESS RATE', 7.5, MUTED, bold=True)
+    if has_previous(previous) and rate is not None and previous['overall']['success_rate'] is not None:
+        delta = rate - previous['overall']['success_rate']
+        judged = _judge(delta, tolerance=SAME_POINTS)
+        words = 'same as' if judged == 'same' else f'{format_points(delta)} vs'
+        pen.text(MARGIN + left_w - 16, area_top - 22, f'{words} previous {days} days', 7.5,
+                 {'better': GOOD, 'worse': CRITICAL}.get(judged, MUTED), bold=True, align='r')
     pen.text(MARGIN + 16, area_top - 64, format_pct(rate), 36, tone, bold=True)
     _rate_bar(rep, MARGIN + 16, area_top - 92, left_w - 32, rate, target, tone)
     pen.text(MARGIN + 16, area_top - 110, f'The tick marks the {format_pct(target, 0)} target', 8, MUTED)
@@ -599,7 +777,72 @@ def _page_summary(rep: _Report, stats: dict) -> None:
     rep.end_page()
 
 
-def _page_what_happened(rep: _Report, stats: dict) -> None:
+def _page_progress(rep: _Report, stats: dict, previous: dict, covered_days: Optional[int]) -> None:
+    pen, c = rep.pen, rep.c
+    days = stats['window']['days']
+    rep.content_page('Progress', f'Progress since the previous {days} days')
+    top = PAGE_H - 84
+    band_h, band_y = 30, 56
+    _band(rep, MARGIN, band_y, PAGE_W - 2 * MARGIN, progress_takeaway(stats, previous), h=band_h, size=9.5)
+    card_y = band_y + band_h + 10
+    if not has_previous(previous):
+        pen.card(MARGIN, card_y, PAGE_W - 2 * MARGIN, top - card_y, fill=white)
+        mid = card_y + (top - card_y) / 2
+        pen.text(PAGE_W / 2, mid + 6, 'Nothing to compare yet', 18, MUTED, bold=True, align='c')
+        pen.text(PAGE_W / 2, mid - 14,
+                 f"The previous {days} days ({format_day(previous['window']['from']) if previous else '-'} to "
+                 f"{format_day(previous['window']['to']) if previous else '-'}) have no recorded jobs.",
+                 9.5, MUTED, align='c')
+        rep.end_page()
+        return
+
+    left_w = 392
+    pen.text(MARGIN, top - 14, 'How the numbers moved', 10, INK, bold=True)
+    pen.text(MARGIN, top - 27,
+             pen.fit(f"Previous: {_short_day(previous['window']['from'])} to {format_day(previous['window']['to'])}   |   "
+                     f"This period: {_short_day(stats['window']['from'])} to {format_day(stats['window']['to'])}",
+                     7.5, left_w), 7.5, MUTED)
+    rows = progress_rows(stats, previous)
+    tone_color = {'better': GOOD, 'worse': CRITICAL}
+    cols = [('Measure', 112, 'l'), ('Previous', 62, 'r'), ('This period', 70, 'r'), ('Change', 148, 'r')]
+    rep.table(top - 38, cols, [[r['label'], r['previous'], r['current'], r['change']] for r in rows],
+              row_h=22, size=8.5, tones=[[None, None, None, tone_color.get(r['tone'])] for r in rows])
+    y = top - 38 - 22 - 22 * len(rows) - 14
+    for note in progress_notes(stats, previous, covered_days):
+        pen.text(MARGIN, y, pen.fit(note, 7.5, left_w), 7.5, WARN)
+        y -= 10
+
+    rx = MARGIN + left_w + 12
+    rw = PAGE_W - MARGIN - rx
+    pen.card(rx, card_y, rw, top - card_y, fill=white)
+    pen.text(rx + 14, top - 20, 'BIGGEST MOVERS', 7.5, MUTED, bold=True)
+    movers = tool_movers(stats, previous)
+    y = top - 42
+    sections = [
+        ('Tools that improved', GOOD, [(m['label'], f"{format_pct(m['previous'])} to {format_pct(m['current'])}")
+                                       for m in movers['improved']], 'None moved up by more than half a point.'),
+        ('Tools that slipped', CRITICAL, [(m['label'], f"{format_pct(m['previous'])} to {format_pct(m['current'])}")
+                                          for m in movers['slipped']], 'None moved down by more than half a point.'),
+        ('Failure causes', INK, [(m['label'], f"{m['previous']:,} to {m['current']:,}")
+                                 for m in cause_moves(stats, previous)], 'The mix of causes did not change.'),
+    ]
+    for heading, accent, items, empty in sections:
+        pen.text(rx + 14, y, heading, 8.5, accent, bold=True)
+        y -= 14
+        if not items:
+            pen.text(rx + 14, y, pen.fit(empty, 7.5, rw - 28), 7.5, MUTED)
+            y -= 13
+        for label, value in items:
+            vw = pen.width(value, 8.5, True)
+            pen.text(rx + 14, y, pen.fit(label, 8.5, rw - 28 - vw - 8), 8.5, INK)
+            pen.text(rx + rw - 14, y, value, 8.5, INK, bold=True, align='r')
+            y -= 13
+        y -= 10
+    pen.text(rx + 14, card_y + 10, pen.fit(f'Tools need {MIN_RUNS_FOR_TOOL_MOVE}+ counted jobs in both periods', 7, rw - 28), 7, MUTED)
+    rep.end_page()
+
+
+def _page_what_happened(rep: _Report, stats: dict, previous: Optional[dict] = None) -> None:
     pen, c = rep.pen, rep.c
     target = stats['target']['success_rate']
     daily = stats['daily']
@@ -614,7 +857,13 @@ def _page_what_happened(rep: _Report, stats: dict) -> None:
     # left: success rate by day
     pen.card(MARGIN, 52, left_w, card_h, fill=white)
     pen.text(MARGIN + 14, top - 18, 'How reliable was it, day by day?', 10, INK, bold=True)
-    pen.text(MARGIN + 14, top - 31, f'Dashed line is the {format_pct(target, 0)} target. Red dots are days below it.', 7.5, MUTED)
+    prev_daily = previous['daily'] if has_previous(previous) else []
+    prev_rates = [d['success_rate'] for d in prev_daily if d['success_rate'] is not None]
+    if prev_rates:
+        pen.text(MARGIN + 14, top - 31, f"Dashed: {format_pct(target, 0)} target. Red dots: days below it. "
+                 f"Grey: previous {stats['window']['days']} days.", 7.5, MUTED)
+    else:
+        pen.text(MARGIN + 14, top - 31, f'Dashed line is the {format_pct(target, 0)} target. Red dots are days below it.', 7.5, MUTED)
     _band(rep, MARGIN + 10, band_y, left_w - 20, trend_takeaway(stats), h=band_h)
 
     plot_l, plot_r = MARGIN + 40, MARGIN + left_w - 16
@@ -623,7 +872,7 @@ def _page_what_happened(rep: _Report, stats: dict) -> None:
     if not rates:
         pen.text((plot_l + plot_r) / 2, (plot_t + plot_b) / 2, 'No counted jobs in this window', 10, MUTED, align='c')
     else:
-        floor_to = min(min(rates), target) - 0.02
+        floor_to = min(min(rates + prev_rates), target) - 0.02
         step = 0.05 if 1.0 - floor_to <= 0.25 else 0.1
         lo = max(0.0, math.floor(floor_to / step) * step)
         span = 1.0 - lo
@@ -649,6 +898,25 @@ def _page_what_happened(rep: _Report, stats: dict) -> None:
         def xpos(i: int) -> float:
             return plot_l + i * step
 
+        if prev_rates:
+            # the previous period, day for day, drawn first so this period sits on top of it
+            c.setStrokeColor(GREY)
+            c.setLineWidth(1.1)
+            old = None
+            for i, day in enumerate(prev_daily[:n]):
+                r = day['success_rate']
+                if r is None:
+                    if old is not None:
+                        c.drawPath(old, stroke=1, fill=0)
+                        old = None
+                    continue
+                if old is None:
+                    old = c.beginPath()
+                    old.moveTo(xpos(i), ypos(r))
+                else:
+                    old.lineTo(xpos(i), ypos(r))
+            if old is not None:
+                c.drawPath(old, stroke=1, fill=0)
         c.setStrokeColor(BLUE)
         c.setLineWidth(1.6)
         path = None
@@ -862,11 +1130,17 @@ def _page_technical(rep: _Report, stats: dict, labels: dict[str, str], ready: Op
     rep.end_page()
 
 
-def _page_tools_table(rep: _Report, stats: dict) -> None:
+def _page_tools_table(rep: _Report, stats: dict, previous: Optional[dict] = None) -> None:
     target = stats['target']['success_rate']
     tools = stats['by_tool']
-    cols = [('Tool', 190, 'l'), ('Jobs', 70, 'r'), ('Counted failures', 100, 'r'), ('Success rate', 100, 'r'),
-            ('p95 run time', 90, 'r'), ('Last failure', 98, 'r')]
+    compare = has_previous(previous)
+    before = {t['tool']: t for t in previous['by_tool']} if compare else {}
+    if compare:
+        cols = [('Tool', 150, 'l'), ('Jobs', 50, 'r'), ('Failures', 62, 'r'), ('Success rate', 66, 'r'),
+                ('Previous', 70, 'r'), ('Change', 74, 'r'), ('p95 time', 64, 'r'), ('Last failure', 112, 'r')]
+    else:
+        cols = [('Tool', 190, 'l'), ('Jobs', 70, 'r'), ('Counted failures', 100, 'r'), ('Success rate', 100, 'r'),
+                ('p95 run time', 90, 'r'), ('Last failure', 98, 'r')]
     ordered = sorted(tools, key=lambda t: (t['success_rate'] if t['success_rate'] is not None else 2.0, -t['total']))
     for index, chunk in enumerate(_chunks(ordered, 11)):
         rep.content_page('Appendix', 'Reliability by tool, worst first', continued=index > 0)
@@ -876,11 +1150,20 @@ def _page_tools_table(rep: _Report, stats: dict) -> None:
             continue
         rows, tones = [], []
         for t in chunk:
-            rows.append([t['label'] or t['tool'], f"{t['total']:,}", f"{t['failed_counted']:,}",
-                         format_pct(t['success_rate']), format_ms(t['p95_ms']),
-                         format_day(t['last_failure_at']) if t['last_failure_at'] else '-'])
-            tones.append([None, None, CRITICAL if t['failed_counted'] else None,
-                          rate_tone(t['success_rate'], target) if t['success_rate'] is not None else None])
+            row = [t['label'] or t['tool'], f"{t['total']:,}", f"{t['failed_counted']:,}", format_pct(t['success_rate'])]
+            tone_row = [None, None, CRITICAL if t['failed_counted'] else None,
+                        rate_tone(t['success_rate'], target) if t['success_rate'] is not None else None]
+            if compare:
+                old = before.get(t['tool'])
+                delta = tool_rate_change(t, old)
+                judged = _judge(delta, tolerance=SAME_POINTS)
+                row += [format_pct(old['success_rate']) if old else '-',
+                        '-' if delta is None else ('same' if judged == 'same' else format_points(delta))]
+                tone_row += [None, {'better': GOOD, 'worse': CRITICAL}.get(judged)]
+            row += [format_ms(t['p95_ms']), format_day(t['last_failure_at']) if t['last_failure_at'] else '-']
+            tone_row += [None, None]
+            rows.append(row)
+            tones.append(tone_row)
         rep.table(PAGE_H - 84, cols, rows, row_h=21, tones=tones)
         rep.end_page()
 
@@ -893,6 +1176,8 @@ def build_report_pdf(
     failed_jobs: list[dict[str, Any]],
     ready: Optional[dict[str, Any]] = None,
     generated_at: Optional[datetime] = None,
+    previous_stats: Optional[dict[str, Any]] = None,
+    previous_covered_days: Optional[int] = None,
 ) -> bytes:
     """Render the reliability report and return the PDF bytes.
 
@@ -900,7 +1185,13 @@ def build_report_pdf(
     and `failed_jobs` are the lists the Reliability page loads next to it. The
     caller decides what is "in the window" (see jobs_report in router.py).
     `failed_jobs` only supplies tool names now: the report no longer lists
-    individual failed jobs, because that detail lives on the Reliability page."""
+    individual failed jobs, because that detail lives on the Reliability page.
+
+    `previous_stats` is the same stats dict for the same number of days straight
+    before the window (stats.compute_comparison). When it is given the report also
+    shows progress: a change figure on the summary, a Progress slide, the previous
+    period as a grey line on the daily chart and a previous-rate column in the tools
+    table. `previous_covered_days` is how many of those days are on record."""
     generated_at = generated_at or datetime.now(timezone.utc)
     days = stats['window']['days']
     labels = {t['tool']: t['label'] for t in stats['by_tool']}
@@ -911,11 +1202,13 @@ def build_report_pdf(
     rep = _Report(buffer)
     span = f"{format_day(stats['window']['from'])} to {format_day(stats['window']['to'])}"
     rep.cover(WINDOW_LABELS.get(days, f'Last {days} days'), span, format_stamp(generated_at.isoformat()))
-    _page_summary(rep, stats)
-    _page_what_happened(rep, stats)
+    _page_summary(rep, stats, previous_stats)
+    if previous_stats is not None:
+        _page_progress(rep, stats, previous_stats, previous_covered_days)
+    _page_what_happened(rep, stats, previous_stats)
     _page_attention(rep, stats)
     _page_actions(rep, incidents, labels)
     _page_technical(rep, stats, labels, ready)
-    _page_tools_table(rep, stats)
+    _page_tools_table(rep, stats, previous_stats)
     rep.c.save()
     return buffer.getvalue()
