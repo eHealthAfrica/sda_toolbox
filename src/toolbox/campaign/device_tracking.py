@@ -1,8 +1,6 @@
-import concurrent.futures as cf
 import logging
 
 import pandas as pd
-from tqdm import tqdm
 import geopandas as gpd
 
 from toolbox.utils import atimer
@@ -13,7 +11,7 @@ from toolbox.campaign.team_reviewer import (
     build_tracks_admin_code,
     get_admin_names,
     create_unique_field,
-    daily_team_analysis,
+    summarise_team_days,
     retrieve_admin_values,
     separate_code_imei,
     team_code_review,
@@ -26,7 +24,9 @@ def prepare_tracks_data(tracks: gpd.GeoDataFrame, vb_map: pd.DataFrame) -> gpd.G
     if not vb_map.empty:
         valid_tracks = match_vb_team_code(vb_map, valid_tracks)
 
-    valid_tracks['admincode'] = valid_tracks['Team Code'].apply(build_tracks_admin_code)
+    # Team codes repeat on every track point, so build each distinct one's admin code once.
+    admin_codes = {code: build_tracks_admin_code(code) for code in valid_tracks['Team Code'].unique()}
+    valid_tracks['admincode'] = [admin_codes.get(code) for code in valid_tracks['Team Code'].tolist()]  # NaN: None
     enriched_tracks = get_admin_names(valid_tracks)
     enriched_tracks: gpd.GeoDataFrame = create_unique_field(enriched_tracks)
     return enriched_tracks
@@ -34,25 +34,10 @@ def prepare_tracks_data(tracks: gpd.GeoDataFrame, vb_map: pd.DataFrame) -> gpd.G
 
 def process_tracks(field_tracks: gpd.GeoDataFrame):
     logging.info('Executing Device/team Analysis')
-    data_groups = [group for group in field_tracks.groupby(by=['unique_code', 'track_date'])]
-    data_groups = [(idx, grouper, df) for idx, (grouper, df) in enumerate(data_groups)]
+    # All team-days at once, on whole arrays (see summarise_team_days). It replaced a thread per group, which
+    # gained nothing over one thread (the work held the GIL) and re-projected every group separately.
+    return summarise_team_days(field_tracks)
 
-    processed_groups = {}
-    with cf.ThreadPoolExecutor(max_workers=8) as executor:
-        futures = [executor.submit(daily_team_analysis, *data_group) for data_group in data_groups]
-
-        for future in tqdm(futures, desc="Processed", unit='groups ', total=len(data_groups)):
-            processed_group = future.result()
-            processed_groups.update(processed_group)
-
-
-    processed_data = pd.DataFrame.from_dict(
-        processed_groups, orient='index',
-        columns=['unique_code', 'analysis_date', 'track_count', 'start_time', 'end_time', 'duration_mins',
-                 'distance_meters', 'coverage_area_sqm', 'device_flag', 'work_rate_flag']
-    )
-
-    return processed_data
 
 def parse_attributes(summary: pd.DataFrame) -> pd.DataFrame:
     logging.info('Parsing Device/team Attributes')
