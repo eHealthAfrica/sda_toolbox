@@ -54,7 +54,8 @@ def flatten_issues_data(data: list[list[tuple[str, ...]]]):
 
 def group_settlement_by_admin(master_data: pd.DataFrame, unique_col: str)-> list[list[str]]:
     _state, lga_col, ward_col  = [get_admin_col(master_data, lvl) for lvl in ['state', 'lga', 'ward']]
-    master_data['ward_code'] = master_data[lga_col].astype(str) + '_' + master_data[ward_col].astype(str)
+    # f-strings, not astype(str): pandas 3 keeps a blank as missing there, and groupby would drop the settlement.
+    master_data['ward_code'] = [f"{lga}_{ward}" for lga, ward in zip(master_data[lga_col].tolist(), master_data[ward_col].tolist())]
 
     return [ward.tolist() for _, ward in master_data.groupby('ward_code')[unique_col]]
 
