@@ -347,6 +347,7 @@ def get_recent(
     tool: Optional[str] = None,
     category: Optional[str] = None,
     source: Optional[str] = None,
+    has_warning: bool = False,
 ) -> list[dict]:
     limit = max(1, min(limit, 200))
     where, params = [], []
@@ -354,6 +355,9 @@ def get_recent(
         if value:
             where.append(f'{column} = ?')
             params.append(value)
+    if has_warning:
+        # Runs that finished with a data-check warning (the X-Data-Warning header, stored by finish_job).
+        where.append("data_warning IS NOT NULL AND data_warning != ''")
     clause = f"WHERE {' AND '.join(where)}" if where else ''
     with _connect() as conn:
         conn.row_factory = sqlite3.Row

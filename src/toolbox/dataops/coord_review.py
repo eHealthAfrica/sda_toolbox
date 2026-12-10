@@ -27,6 +27,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional
 
 import pandas as pd
 
+from toolbox.dataops import thresholds
 from toolbox.dataops.checks import Finding, Report, require_non_empty, row_count_ratio
 
 TOOL = 'coordinate_review'
@@ -35,6 +36,7 @@ MLOS = 'mlos'
 OSM = 'osm'
 ADMIN_FIELDS = ('state', 'lga', 'ward', 'settlement')
 NAMES_SHOWN = 6
+MAX_ROW_RATIO = thresholds.get('row_count.max_ratio')
 # The key under which the review records how many MLoS wards it could not find boundaries for
 # (see coordinate_reviewer._review_settlement_coordinates).
 WARD_COVERAGE_KEY = 'ward_coverage'
@@ -198,7 +200,7 @@ def check_output(report: Report, result: pd.DataFrame, rows_in: int, sources: It
     """Add warnings about the finished review to `report`. `rows_in` is the number of MLoS settlements;
     `sources` are the names of the source sheets (and 'osm' when it was used), as they head the result's
     columns."""
-    report.add(row_count_ratio(len(result), rows_in, 'The reviewed list', 'the MLoS', max_ratio=1.02))
+    report.add(row_count_ratio(len(result), rows_in, 'The reviewed list', 'the MLoS', max_ratio=MAX_ROW_RATIO))
 
     if rows_in > 0:
         silent = [name for name in sources

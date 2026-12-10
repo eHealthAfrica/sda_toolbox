@@ -49,33 +49,43 @@ function buildMonths(days: DayInfo[]): MonthDef[] {
   return Array.from(byMonth.values())
 }
 
-const selectStyle: CSSProperties = {
-  minHeight: 40,
-  minWidth: 180,
-  padding: '0 10px',
-  border: '1px solid #3F5F80',
-  borderRadius: 8,
-  background: '#fff',
-  color: '#17212B',
-  fontSize: 13,
+// Same look as the filter bar on the DIP Generator page (and the cards around it): one white frame with a
+// hairline border, small muted labels above plain controls, the page's blue for what is selected.
+const labelStyle: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  flex: '1 1 120px',
+  minWidth: 0,
+  gap: 6,
+  fontSize: 12,
+  color: 'var(--color-text-muted)',
+  fontWeight: 600,
 }
-const darkLabel: CSSProperties = { fontSize: 12, color: '#B9CBE0' }
-const lightButton: CSSProperties = {
-  minHeight: 40,
-  padding: '0 14px',
+const controlStyle: CSSProperties = {
   border: '1px solid var(--color-border)',
-  background: 'var(--color-surface)',
+  borderRadius: 'var(--radius-md)',
+  background: 'var(--color-surface-2)',
+  padding: '10px 12px',
+  fontSize: 13.5,
+  color: 'var(--color-text)',
+  width: '100%',
+  minWidth: 0,
+  font: 'inherit',
+}
+const ghostButton: CSSProperties = {
+  border: '1px solid var(--color-border)',
+  background: 'var(--color-surface-2)',
   color: 'var(--color-primary)',
-  borderRadius: 8,
+  borderRadius: 'var(--radius-md)',
+  padding: '10px 18px',
   fontSize: 13,
   fontWeight: 600,
   cursor: 'pointer',
 }
 
-// The area filters (state / LGA / ward, dark bar) and the date-range picker
-// (white bar) of the page. Every chart, list and download follows both. The
-// calendar only lets you pick days that are in the result; the first click
-// sets the start, the second the end.
+// The area filters (state / LGA / ward) and the date-range picker, in one bar at the top of the page. Every chart,
+// list and download follows both. The calendar only lets you pick days that are in the result; the first click sets
+// the start, the second the end.
 export default function DeviceFilterBar({ stateOptions, lgaOptions, wardOptions, scope, onScopeChange, days, from, to, onRangeChange, onReset, rangeLabel }: DeviceFilterBarProps) {
   const [open, setOpen] = useState(false)
   const [anchor, setAnchor] = useState<number | null>(null)
@@ -96,27 +106,25 @@ export default function DeviceFilterBar({ stateOptions, lgaOptions, wardOptions,
   }
 
   function cellStyle(inData: boolean, i: number): CSSProperties {
-    const base: CSSProperties = { height: 36, borderRadius: 8, fontSize: 13, padding: 0 }
+    const base: CSSProperties = { height: 40, borderRadius: 'var(--radius-md)', fontSize: 13.5, padding: 0 }
     if (!inData) return { ...base, border: 0, background: 'transparent', color: 'var(--color-text-muted)', cursor: 'default', opacity: 0.5 }
     const selected = i >= a && i <= b
     const edge = i === a || i === b || anchor === i
-    if (edge) return { ...base, border: 0, background: '#1F5FA8', color: '#fff', fontWeight: 600, cursor: 'pointer' }
-    if (selected) return { ...base, border: 0, background: '#C9DCF2', color: '#17212B', cursor: 'pointer' }
-    return { ...base, border: '1px solid #C3CFDB', background: '#E4ECF5', color: '#17212B', cursor: 'pointer' }
+    if (edge) return { ...base, border: 0, background: 'var(--color-primary)', color: '#fff', fontWeight: 600, cursor: 'pointer' }
+    if (selected) return { ...base, border: 0, background: '#cfe0f6', color: 'var(--color-text)', cursor: 'pointer' }
+    return { ...base, border: '1px solid var(--color-border)', background: 'var(--color-surface)', color: 'var(--color-text)', cursor: 'pointer' }
   }
 
   return (
-    <>
-      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-end', gap: 16, background: '#17324F', borderRadius: 10, padding: '12px 16px', color: '#fff' }}>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginRight: 8 }}>
-          <span style={{ fontSize: 11, letterSpacing: '.08em', textTransform: 'uppercase', color: '#B9CBE0' }}>Area filters</span>
-          <span style={{ fontSize: 12, color: '#DCE6F1' }}>Every chart, list and download follows them</span>
-        </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-          <label htmlFor="dt-state" style={darkLabel}>
-            State
-          </label>
-          <select id="dt-state" value={scope.state ?? ''} onChange={(e) => onScopeChange({ state: e.target.value || null, lga: null, ward: null })} style={selectStyle}>
+    <div
+      role="group"
+      aria-label="Filter the dashboard"
+      style={{ padding: '18px 20px', background: 'var(--color-surface-2)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)' }}
+    >
+      <div style={{ display: 'flex', alignItems: 'flex-end', gap: 16, flexWrap: 'wrap' }}>
+        <label style={labelStyle}>
+          State
+          <select id="dt-state" value={scope.state ?? ''} onChange={(e) => onScopeChange({ state: e.target.value || null, lga: null, ward: null })} style={controlStyle}>
             <option value="">All states</option>
             {stateOptions.map((s) => (
               <option key={s} value={s}>
@@ -124,12 +132,16 @@ export default function DeviceFilterBar({ stateOptions, lgaOptions, wardOptions,
               </option>
             ))}
           </select>
-        </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-          <label htmlFor="dt-lga" style={darkLabel}>
-            LGA
-          </label>
-          <select id="dt-lga" value={scope.lga ?? ''} disabled={!scope.state} onChange={(e) => onScopeChange({ state: scope.state, lga: e.target.value || null, ward: null })} style={{ ...selectStyle, opacity: scope.state ? 1 : 0.6 }}>
+        </label>
+        <label style={labelStyle}>
+          LGA
+          <select
+            id="dt-lga"
+            value={scope.lga ?? ''}
+            disabled={!scope.state}
+            onChange={(e) => onScopeChange({ state: scope.state, lga: e.target.value || null, ward: null })}
+            style={{ ...controlStyle, opacity: scope.state ? 1 : 0.6 }}
+          >
             <option value="">{scope.state ? 'All LGAs' : 'Pick a state first'}</option>
             {lgaOptions.map((s) => (
               <option key={s} value={s}>
@@ -137,12 +149,16 @@ export default function DeviceFilterBar({ stateOptions, lgaOptions, wardOptions,
               </option>
             ))}
           </select>
-        </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-          <label htmlFor="dt-ward" style={darkLabel}>
-            Ward
-          </label>
-          <select id="dt-ward" value={scope.ward ?? ''} disabled={!scope.lga} onChange={(e) => onScopeChange({ ...scope, ward: e.target.value || null })} style={{ ...selectStyle, opacity: scope.lga ? 1 : 0.6 }}>
+        </label>
+        <label style={labelStyle}>
+          Ward
+          <select
+            id="dt-ward"
+            value={scope.ward ?? ''}
+            disabled={!scope.lga}
+            onChange={(e) => onScopeChange({ ...scope, ward: e.target.value || null })}
+            style={{ ...controlStyle, opacity: scope.lga ? 1 : 0.6 }}
+          >
             <option value="">{scope.lga ? 'All wards' : 'Pick an LGA first'}</option>
             {wardOptions.map((s) => (
               <option key={s} value={s}>
@@ -150,14 +166,10 @@ export default function DeviceFilterBar({ stateOptions, lgaOptions, wardOptions,
               </option>
             ))}
           </select>
-        </div>
-      </div>
+        </label>
 
-      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-end', gap: 16, background: 'var(--color-surface)', border: '1px solid var(--color-border)', borderRadius: 10, padding: '14px 16px' }}>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, position: 'relative' }}>
-          <span id="dt-dates-label" style={{ fontSize: 12, color: 'var(--color-text-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-            Dates
-          </span>
+        <div style={{ ...labelStyle, flex: '1.6 1 210px', position: 'relative' }}>
+          <span id="dt-dates-label">Dates</span>
           <button
             type="button"
             onClick={() => {
@@ -168,14 +180,14 @@ export default function DeviceFilterBar({ stateOptions, lgaOptions, wardOptions,
             aria-expanded={open}
             aria-labelledby="dt-dates-label"
             disabled={days.length === 0}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 10, minHeight: 40, minWidth: 260, padding: '0 12px', border: '1px solid #C3CFDB', borderRadius: 8, background: '#fff', color: '#17212B', cursor: 'pointer', textAlign: 'left', fontSize: 13 }}
+            style={{ ...controlStyle, display: 'inline-flex', alignItems: 'center', gap: 10, cursor: 'pointer', textAlign: 'left', fontWeight: 400 }}
           >
-            <svg aria-hidden width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1F5FA8" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <svg aria-hidden width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--color-primary)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <rect x="3" y="5" width="18" height="16" rx="2" />
               <path d="M16 3v4M8 3v4M3 10h18" />
             </svg>
-            <span style={{ flex: 1 }}>{buttonLabel}</span>
-            <svg aria-hidden width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#52606D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <span style={{ flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{buttonLabel}</span>
+            <svg aria-hidden width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--color-text-muted)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="m6 9 6 6 6-6" />
             </svg>
           </button>
@@ -190,33 +202,34 @@ export default function DeviceFilterBar({ stateOptions, lgaOptions, wardOptions,
                 left: 0,
                 marginTop: 6,
                 zIndex: 30,
-                background: '#fff',
-                border: '1px solid #C3CFDB',
-                borderRadius: 12,
-                boxShadow: '0 12px 32px rgba(15, 41, 75, .18)',
-                padding: 16,
+                background: 'var(--color-surface-2)',
+                border: '1px solid var(--color-border)',
+                borderRadius: 'var(--radius-lg)',
+                boxShadow: '0 12px 32px rgba(11, 11, 11, 0.14)',
+                padding: 20,
                 display: 'flex',
                 flexDirection: 'column',
-                gap: 14,
+                gap: 16,
                 width: 'max-content',
                 maxWidth: 'calc(100vw - 48px)',
+                fontWeight: 400,
               }}
             >
-              <div style={{ fontSize: 13, color: '#3E4C59' }}>
+              <div style={{ fontSize: 13, color: 'var(--color-text-secondary)' }}>
                 {anchor !== null
                   ? `Start: ${days[anchor].long}. Now pick the last day (or the same day again for one day).`
                   : 'Pick the first day, then the last. Only days in the result can be chosen.'}
               </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 24 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 28 }}>
                 {months.map((m) => (
-                  <div key={m.title} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    <div style={{ fontSize: 14, fontWeight: 600, textAlign: 'center', color: '#17212B' }}>{m.title}</div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 38px)', gap: 2, fontSize: 11, color: '#52606D', textAlign: 'center' }}>
+                  <div key={m.title} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div style={{ fontSize: 14, fontWeight: 600, textAlign: 'center', color: 'var(--color-text)', marginBottom: 2 }}>{m.title}</div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 42px)', gap: 3, fontSize: 12, color: 'var(--color-text-muted)', textAlign: 'center' }}>
                       {['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map((d) => (
                         <span key={d}>{d}</span>
                       ))}
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 38px)', gap: 2 }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 42px)', gap: 3 }}>
                       {Array.from({ length: m.firstWeekday }, (_, k) => (
                         <span key={`pad-${k}`} />
                       ))}
@@ -243,13 +256,13 @@ export default function DeviceFilterBar({ stateOptions, lgaOptions, wardOptions,
                 ))}
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, justifyContent: 'space-between' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 12, fontSize: 12, color: '#52606D' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 14, fontSize: 12, color: 'var(--color-text-muted)' }}>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                    <span style={{ width: 14, height: 14, borderRadius: 4, background: '#1F5FA8' }} />
+                    <span style={{ width: 14, height: 14, borderRadius: 3, background: 'var(--color-primary)' }} />
                     Selected
                   </span>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                    <span style={{ width: 14, height: 14, borderRadius: 4, background: '#E4ECF5', border: '1px solid #C3CFDB' }} />
+                    <span style={{ width: 14, height: 14, borderRadius: 3, background: 'var(--color-surface)', border: '1px solid var(--color-border)' }} />
                     Day in the result
                   </span>
                 </div>
@@ -260,7 +273,7 @@ export default function DeviceFilterBar({ stateOptions, lgaOptions, wardOptions,
                       onRangeChange(0, days.length - 1)
                       setAnchor(null)
                     }}
-                    style={{ ...lightButton, minHeight: 36, background: '#fff', borderColor: '#C3CFDB' }}
+                    style={ghostButton}
                   >
                     All days
                   </button>
@@ -270,7 +283,7 @@ export default function DeviceFilterBar({ stateOptions, lgaOptions, wardOptions,
                       setOpen(false)
                       setAnchor(null)
                     }}
-                    style={{ minHeight: 36, padding: '0 14px', border: 0, background: '#1F5FA8', color: '#fff', borderRadius: 8, fontSize: 13, fontWeight: 600, cursor: 'pointer' }}
+                    style={{ ...ghostButton, border: '1px solid var(--color-primary)', background: 'var(--color-primary)', color: '#fff' }}
                   >
                     Done
                   </button>
@@ -279,11 +292,15 @@ export default function DeviceFilterBar({ stateOptions, lgaOptions, wardOptions,
             </div>
           )}
         </div>
-        <button type="button" onClick={onReset} style={lightButton}>
+
+        <button type="button" onClick={onReset} style={{ ...ghostButton, flex: 'none', whiteSpace: 'nowrap' }}>
           Reset all
         </button>
-        <div style={{ marginLeft: 'auto', fontSize: 13, color: 'var(--color-text-secondary)' }}>{rangeLabel}</div>
       </div>
-    </>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginTop: 16, paddingTop: 14, borderTop: '1px solid var(--color-border)', fontSize: 12, color: 'var(--color-text-muted)' }}>
+        <span style={{ color: 'var(--color-text-secondary)', fontSize: 13 }}>{rangeLabel}</span>
+        <span style={{ marginLeft: 'auto' }}>Applies to every chart, list and download on this page.</span>
+      </div>
+    </div>
   )
 }

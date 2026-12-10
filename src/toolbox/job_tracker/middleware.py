@@ -60,6 +60,7 @@ TOOL_ENDPOINTS: dict[tuple[str, str], tuple[str, str]] = {
     ('POST', '/compiler/tracks'): ('compiler-tracks', 'Compiler — Tracks'),
     ('POST', '/compiler/lga_data'): ('compiler-lga-data', 'Compiler — Combine LGA Data'),
     ('POST', '/qc/standardize'): ('mlos-ops', 'MLoS — Standardize'),
+    ('POST', '/qc/standardize/admin'): ('mlos-admin-standardize', 'MLoS — Standardize admin names'),
     ('POST', '/contact_analysis'): ('contact-analysis', 'Campaign — Contact Analysis'),
     ('POST', '/submission_reviewer'): ('submission-reviewer', 'Campaign — Submission Reviewer'),
     ('POST', '/qc/validation'): ('mlos-qc', 'MLoS — QC & Validation'),

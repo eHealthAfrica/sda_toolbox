@@ -8,19 +8,22 @@ import type { DipExpansion } from '../types/microplan'
 import type { StateName } from '../types/h2h'
 import type { TracksFormInput } from '../types/compilerTracks'
 import type { DailyReportFormInput, DailyPostReport } from '../types/dailyReport'
-import type { JobRow, JobsSummary } from '../types/jobs'
+import type { DataThreshold, JobRow, JobsSummary } from '../types/jobs'
 import type { ContactAnalysisFormInput } from '../types/contactAnalysis'
 import type { PostImplementationFormInput, PostReport } from '../types/postImplementation'
 import type { DeviceTrackingFormInput } from '../types/deviceTracking'
 import type { Incident, IncidentPatch, IncidentStatus, JobsStats, ReadyReport, StatsWindow } from '../types/reliability'
 import type { JobLogsResponse } from '../types/jobLogs'
 import type { AlertsResponse, UploadLimit, UuidCacheInfo } from '../types/admin'
+import { recordDataWarning } from '../state/dataWarnings'
 import { jobIdHeaders } from '../utils/jobLogs'
 import { readableBody, readableMessage } from '../utils/apiErrorText'
 import type { CheckoutFormInput, CheckoutResponse } from '../types/checkout'
 import type { DailyPlanFormInput, DailyPlanResponse } from '../types/dailyPlan'
 import type { StandardizeDipFormInput, StandardizeDipResponse } from '../types/dipStandardize'
 import { parseCheckoutSummary } from '../utils/checkout'
+import { parseAdminSummary } from '../utils/adminStandardize'
+import type { AdminStandardizeFormInput, AdminStandardizeResponse } from '../types/mlosAdmin'
 import { parseTargetAreaSummary } from '../utils/targetAreaRun'
 import {
   LARGE_UPLOAD_BYTES, UPLOAD_LIMIT_CHECK_ENABLED, formDataBytes, largeUploadFailedMessage, limitFromBody, uploadTooLargeBody,
@@ -94,7 +97,18 @@ function uploadTooLarge(limitBytes: number, sizeBytes: number): ApiError {
  * long upload. If the server drops the connection mid-upload (the browser then reports only "Failed to
  * fetch") the limit is checked again so the reason is still shown. Everything else is plain fetch().
  */
-async function apiFetch(url: string, init?: RequestInit): Promise<Response> {
+async function apiFetch(url: string, init?: RequestInit, options: { ownsWarning?: boolean } = {}): Promise<Response> {
+  const response = await sendRequest(url, init)
+  // A data-check warning (X-Data-Warning) goes to the banner under the page title, unless the caller shows it
+  // itself in its result card (`ownsWarning`), so the same warning is not shown twice.
+  if (!options.ownsWarning) {
+    const warning = response.headers.get('X-Data-Warning')
+    if (warning) recordDataWarning(url.replace(API_BASE_URL, '').split('?')[0], warning)
+  }
+  return response
+}
+
+async function sendRequest(url: string, init?: RequestInit): Promise<Response> {
   // The upload size check is switched off (see UPLOAD_LIMIT_CHECK_ENABLED): no lookup, no refusal.
   if (!UPLOAD_LIMIT_CHECK_ENABLED) return fetch(url, init)
 
@@ -478,6 +492,35 @@ export async function submitStandardizeMlos(input: StandardizeFormInput): Promis
 }
 
 /**
+ * Calls POST /qc/standardize/admin (toolbox/apps/mlos/standardize_admin.py — standardize an MLoS's state, LGA and ward
+ * names to the ward boundary). `mlos_file` is a bare UploadFile (the only form field). The body is the standardized CSV.
+ * Two optional response headers add to it: `X-Admin-Summary` (the unique states, LGAs and wards before and after, see
+ * utils/adminStandardize.ts) and `X-Data-Warning`. Both have to be listed in sda_toolbox.py's CORS `expose_headers` for
+ * the browser to let this code read them; without that they read as null and the page just shows the download. The
+ * page shows the warning in its ingest note, so it is not also sent to the banner.
+ */
+export async function submitStandardizeAdmin(input: AdminStandardizeFormInput): Promise<AdminStandardizeResponse> {
+  if (!input.mlosFile) {
+    throw new Error('An MLoS settlement list file is required.')
+  }
+
+  const formData = new FormData()
+  formData.append('mlos_file', input.mlosFile)
+
+  const response = await apiFetch(`${API_BASE_URL}/qc/standardize/admin`, {
+    method: 'POST',
+    body: formData,
+  }, { ownsWarning: true })
+
+  await throwIfNotOk(response)
+  return {
+    blob: await response.blob(),
+    summary: parseAdminSummary(response.headers.get('X-Admin-Summary')),
+    warning: response.headers.get('X-Data-Warning'),
+  }
+}
+
+/**
  * Calls PATCH /qc/fixer (toolbox/apps/mlos/fixer.py — the "Fixer" tool).
  * `settlement_file` is the only form field; `shift_points`/`set_global_id`/
  * `populate_takeoff`/`duplicate_check`/`state` are bare scalar/enum params
@@ -724,14 +767,29 @@ export async function fetchJobs(options: {
   limit?: number
   status?: JobRow['status']
   source?: 'user' | 'canary'
+  // Only runs that finished with a data-check warning. A backend without the filter ignores it, so callers
+  // filter on `data_warning` again.
+  hasWarning?: boolean
 } = {}): Promise<JobRow[]> {
   const params = new URLSearchParams({ limit: String(options.limit ?? 50) })
   if (options.status) params.set('status', options.status)
   if (options.source) params.set('source', options.source)
+  if (options.hasWarning) params.set('has_warning', 'true')
   const response = await apiFetch(`${API_BASE_URL}/jobs?${params.toString()}`)
   await throwIfNotOk(response)
   const data: { jobs: JobRow[] } = await response.json()
   return data.jobs
+}
+
+/**
+ * Calls GET /dataops/thresholds: every limit the data checks use, with its default, the value in force and what it
+ * means. Read-only. Rejects with ApiError (status 404) on a backend without the route.
+ */
+export async function fetchDataThresholds(): Promise<DataThreshold[]> {
+  const response = await apiFetch(`${API_BASE_URL}/dataops/thresholds`)
+  await throwIfNotOk(response)
+  const data: { thresholds: DataThreshold[] } = await response.json()
+  return data.thresholds
 }
 
 /**
@@ -1314,7 +1372,7 @@ export async function submitCheckoutUpdate(input: CheckoutFormInput): Promise<Ch
   const response = await apiFetch(`${API_BASE_URL}/campaign/checkout`, {
     method: 'POST',
     body: formData,
-  })
+  }, { ownsWarning: true })
 
   await throwIfNotOk(response)
   const blob = await response.blob()
@@ -1349,7 +1407,7 @@ export async function submitDailyPlan(input: DailyPlanFormInput): Promise<DailyP
   const response = await apiFetch(`${API_BASE_URL}/microplan?${params.toString()}`, {
     method: 'POST',
     body: formData,
-  })
+  }, { ownsWarning: true })
 
   await throwIfNotOk(response)
   return {
@@ -1384,7 +1442,7 @@ export async function submitStandardizeDip(input: StandardizeDipFormInput): Prom
   const response = await apiFetch(`${API_BASE_URL}/microplan/standardize?${params.toString()}`, {
     method: 'POST',
     body: formData,
-  })
+  }, { ownsWarning: true })
 
   await throwIfNotOk(response)
   return {

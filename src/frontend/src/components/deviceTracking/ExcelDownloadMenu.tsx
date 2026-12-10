@@ -99,7 +99,7 @@ export default function ExcelDownloadMenu({ scopeName, scopeLine, hasState, hasL
             )
           })}
           <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', borderTop: '1px solid var(--color-border)', paddingTop: 10 }}>
-            Always included: daily tracks, device reporting, device types, missed work days, flags by date, invalid team codes, code–device conflicts.
+            Always included: daily tracks, device reporting, device types, missed work days, flags by date, invalid team codes, code–device conflicts, and the daily summary raw data (every team, device and day in the result, not narrowed by the view).
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
             <button type="button" onClick={toggleOpen} style={{ minHeight: 34, padding: '0 12px', border: '1px solid #C3CFDB', background: '#fff', color: '#1F5FA8', borderRadius: 8, fontSize: 13, fontWeight: 600, cursor: 'pointer' }}>

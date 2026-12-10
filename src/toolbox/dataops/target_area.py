@@ -26,6 +26,7 @@ from typing import Any, Iterable, Optional
 
 import pandas as pd
 
+from toolbox.dataops import thresholds
 from toolbox.dataops.checks import (
     Finding, Report, max_duplicate_share, max_invalid_geometries, max_null_share, require_crs, require_non_empty,
     row_count_ratio,
@@ -36,7 +37,7 @@ BUFFER_TOOL = 'target_area_buffer'
 
 # The result should hold about one area per settlement that was run. Some are legitimately merged (the same
 # point listed twice), so this only speaks up when more than this share is missing.
-MIN_RESULT_SHARE = 0.9
+MIN_RESULT_SHARE = thresholds.get('target_area.min_result_share')
 STATES_SHOWN = 6
 
 

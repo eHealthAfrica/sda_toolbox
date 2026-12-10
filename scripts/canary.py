@@ -11,6 +11,8 @@ alert A5 when something fails.
     python scripts/canary.py --tool reach    run ONE check verbosely, even if disabled; no alert,
                                              no state change (use it to calibrate a new fixture)
     python scripts/canary.py --no-alert      run everything but do not post to Slack
+    python scripts/canary.py --pending       run every DISABLED check verbosely (no alert, no state change) and
+                                             say which passed, so they can be switched on in one go
 
 Exit code: 0 all checks passed, 1 at least one failed, 2 the canary itself is
 misconfigured (e.g. no CANARY_TOKEN).
@@ -141,13 +143,44 @@ class Result:
     unreachable: bool = False
 
 
+def server_message(reply: Reply, limit: int = 300) -> str:
+    """What the backend said was wrong, in one short line, from any of the error bodies it sends: a data problem
+    (422, {'error': {'code', 'message'}}), a tool error ({'msg', 'detail'}), a refused request (400, {'detail': [{'loc',
+    'msg'}]}) or plain text. Empty when there is nothing readable."""
+    text = reply.text().strip()
+    if not text:
+        return ''
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return text[:limit]
+    parts: list[str] = []
+    if isinstance(data, dict):
+        error = data.get('error')
+        if isinstance(error, dict):
+            parts += [str(error.get('code') or ''), str(error.get('message') or '')]
+            if error.get('details'):
+                parts.append(json.dumps(error['details'], default=str))
+        if data.get('msg'):
+            parts.append(str(data['msg']))
+        detail = data.get('detail')
+        if isinstance(detail, list):
+            parts += [f"{'.'.join(str(p) for p in item.get('loc', []))}: {item.get('msg', '')}" if isinstance(item, dict)
+                      else str(item) for item in detail]
+        elif detail:
+            parts.append(detail if isinstance(detail, str) else json.dumps(detail, default=str))
+    message = ' | '.join(p for p in parts if p) or text
+    return message[:limit] + ('…' if len(message) > limit else '')
+
+
 def evaluate(reply: Reply, expect: dict[str, Any]) -> list[str]:
     """Return what is wrong with `reply` (empty list = fine)."""
     problems: list[str] = []
     wanted = expect.get('status', 200)
     if reply.status != wanted:
         hint = ' (the fixture may be out of date)' if reply.status in (400, 404, 405, 413, 415, 422) else ''
-        return [f'expected HTTP {wanted}, got {reply.status}{hint}']
+        said = server_message(reply)
+        return [f"expected HTTP {wanted}, got {reply.status}{hint}" + (f'. Server said: {said}' if said else '')]
 
     if 'content_type' in expect and expect['content_type'] not in reply.headers.get('content-type', ''):
         problems.append(f"content type {reply.headers.get('content-type', 'none')!r} is not {expect['content_type']!r}")
@@ -333,6 +366,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument('--base-url', help='backend address (default CANARY_BASE_URL or http://localhost:8000)')
     parser.add_argument('--tool', help='run only this check, verbosely, even if disabled (no alert, no state)')
     parser.add_argument('--list', action='store_true', help='list the checks and exit')
+    parser.add_argument('--pending', action='store_true',
+                        help='run every disabled check verbosely (no alert, no state), then list the ones that passed')
     parser.add_argument('--no-alert', action='store_true', help='do not post to the webhook')
     parser.add_argument('--manifest', default=str(MANIFEST), help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -357,11 +392,20 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 2
 
     single = args.tool
+    if single and args.pending:
+        print('Use either --tool or --pending, not both.', file=sys.stderr)
+        return 2
     if single:
         selected = [c for c in checks if c['name'] == single]
         if not selected:
             print(f"No check named {single!r}. Try --list.", file=sys.stderr)
             return 2
+    elif args.pending:
+        selected = [c for c in checks if not c.get('enabled', True)]
+        if not selected:
+            print('No disabled checks: every check in the manifest is enabled.')
+            return 0
+        single = 'pending'  # same behaviour as --tool: disabled checks run, nothing is alerted or recorded
     else:
         selected = checks
 
@@ -388,6 +432,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     failed = [r for r in results if not r.ok and not r.skipped]
     print(f"{len([r for r in results if not r.skipped]) - len(failed)} passed, {len(failed)} failed, "
           f"{len([r for r in results if r.skipped])} skipped in {elapsed:.1f} s")
+
+    if args.pending:
+        passed = [r.name for r in results if r.ok]
+        if passed:
+            print('Passed, so safe to enable (set "enabled": true in the manifest): ' + ', '.join(passed))
+        if failed:
+            print('Still failing (calibrate with --tool <name>): ' + ', '.join(r.name for r in failed))
 
     if not single:
         STATE_DIR.mkdir(parents=True, exist_ok=True)

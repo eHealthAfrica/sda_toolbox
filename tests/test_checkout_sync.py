@@ -656,7 +656,9 @@ class TestSynchronize(unittest.TestCase):
             return db
         checkout = types.SimpleNamespace(settlements_data=settlements_data())
         apply = mock.AsyncMock(return_value=('the/updated.sqlite', counts))
-        mlos = pd.DataFrame({'state': ['Kebbi'] * mlos_rows, 'eha_guid': [f'm{i}' for i in range(mlos_rows)]})
+        mlos = pd.DataFrame({'state': ['Kebbi'] * mlos_rows, 'state_name': ['Kebbi'] * mlos_rows,
+                             'lga_name': ['L'] * mlos_rows, 'ward_name': ['W'] * mlos_rows,
+                             'eha_guid': [f'm{i}' for i in range(mlos_rows)]})
         tasks = object()
         with mock.patch.multiple(
                 sync, detect_unique_admin_field=mock.DEFAULT, get_admin_col=mock.DEFAULT, ReadDBData=mock.DEFAULT,

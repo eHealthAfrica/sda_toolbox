@@ -108,10 +108,10 @@ if __name__ == '__main__':
     import geopandas as gpd
     import asyncio
 
-    folder = "C:\\Workspace\\NEOC\\MIGRANT MAPPING\\SEPTEMEBR ROUND"
-    dip = pd.read_csv(f'{folder}\\September2026_Migrant_Sites.csv')
+    folder = "C:\\Workspace\\NEOC\\NIPDs\\DEC ROUND\\Analysis"
+    dip = pd.read_csv(f'{folder}\\december_20206_nipds_settlements_daily_plan.csv')
 
-    tracks = gpd.read_file(f'{folder}\\GIS\\tracks.gpkg', driver='GPKG')
+    tracks = gpd.read_file(f'{folder}\\GIS\\tracks_day_1.gpkg', driver='GPKG')
     day = 5 #int(input('Enter Analysis Day: '))
 
     datasets = CampaignDatasets(

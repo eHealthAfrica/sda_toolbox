@@ -71,7 +71,7 @@ def clip_and_package(tracks: gpd.GeoDataFrame, states: list[State] | None) -> tu
 @router.post('/compiler/tracks', tags=['Compiler'])
 async def combine_tracks(
         tracks_path: UploadFile , tracks_extension: Extensions,
-        background_tasks: BackgroundTasks, states: list[State] | None = Query(default_factory=None), remove_invalid_tracks: bool=True): # noqa
+        background_tasks: BackgroundTasks, states: list[State] | None = Query(default=None), remove_invalid_tracks: bool=True): # noqa
     """
     Reads and Combines individual track files in a directory into a single dataset.
 

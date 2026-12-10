@@ -4,6 +4,7 @@ import { useJobTracker, countJobEventsSince } from '../../state/jobTracker'
 import type { JobRecord } from '../../state/jobTracker'
 import { useCanAccessAdmin } from '../../auth/access'
 import { useUnresolvedIncidentCount } from '../../state/openIncidents'
+import DataWarningBanner from './DataWarningBanner'
 import { ADMIN_ITEM, DASHBOARD_ITEM, NAV_GROUPS, VIEW_NAV_LABELS } from './navConfig'
 import type { AppView } from './navConfig'
 import '../../App.css'
@@ -313,6 +314,7 @@ export default function AppShell({ title, subtitle, activeView, onNavigate, onTo
             <h1>{title}</h1>
             {subtitle && <p>{subtitle}</p>}
           </header>
+          <DataWarningBanner />
           {children}
         </main>
       </div>

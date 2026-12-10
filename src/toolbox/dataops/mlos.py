@@ -30,15 +30,18 @@ from typing import Any, Callable, Optional
 
 import pandas as pd
 
+from toolbox.dataops import thresholds
 from toolbox.dataops.checks import Finding, Report, max_null_share, max_value_share, require_non_empty, row_count_ratio
 
 TOOL = 'mlos_qc'
 
 # Share of the QC result above which "most flagged" / "most set aside" is worth saying. A table
 # smaller than MIN_ROWS_FOR_SHARES is too small for a share to mean anything.
-MOST_FLAGGED_ABOVE = 0.5
-MOST_SET_ASIDE_ABOVE = 0.5
-MIN_ROWS_FOR_SHARES = 20
+MOST_FLAGGED_ABOVE = thresholds.get('mlos_qc.most_flagged_share')
+MOST_SET_ASIDE_ABOVE = thresholds.get('mlos_qc.most_set_aside_share')
+MIN_ROWS_FOR_SHARES = thresholds.get('mlos_qc.min_rows_for_shares')
+# A QC result may hold a little more than it was given (rounding of merged rows); more than this is duplication.
+MAX_ROW_RATIO = thresholds.get('row_count.max_ratio')
 
 FLAG_COLUMN = 'is_flagged'
 FLAGGED = 'Flagged'
@@ -124,7 +127,7 @@ def check_output(report: Report, result: pd.DataFrame, rows_in: int) -> Report:
     """Add warnings about the finished QC table to `report`. `rows_in` is the number of records the
     QC was given."""
     report.add(
-        row_count_ratio(len(result), rows_in, 'The QC result', 'the MLoS file', max_ratio=1.02),
+        row_count_ratio(len(result), rows_in, 'The QC result', 'the MLoS file', max_ratio=MAX_ROW_RATIO),
         max_value_share(
             result, FLAG_COLUMN, FLAGGED, 'settlements', warn_above=MOST_FLAGGED_ABOVE, min_rows=MIN_ROWS_FOR_SHARES,
             code='most_flagged',

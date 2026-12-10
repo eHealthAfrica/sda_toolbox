@@ -20,7 +20,7 @@ async def gts_device_tracking(
 
     logging.info('Starting team and device tracking for activity %s', activity_code)
     report_stage('Reading tracks')
-    tracks = await read_tracks(tracks_file)
+    tracks = await read_tracks(tracks_file, 'csv')
     logging.info('Read %d track rows', len(tracks))
     vb_mapping = await read_dataset(vaccine_buddy_mapping) if vaccine_buddy_mapping else pd.DataFrame()
     if vaccine_buddy_mapping:

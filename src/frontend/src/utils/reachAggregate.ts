@@ -137,6 +137,15 @@ export function computeSourceCounts(records: ReachRecord[], sourcesColumn = 'sou
     .sort((a, b) => b.count - a.count)
 }
 
+// True when `source` is one of the " | "-separated sources that confirmed this
+// settlement — the same parsing computeSourceCounts uses, so a bar in the
+// "Validated by" chart and the rows it filters to always agree.
+export function recordHasSource(record: ReachRecord, source: string, sourcesColumn = 'sources'): boolean {
+  const raw = cellText(record, sourcesColumn)
+  if (!raw || raw === '0') return false
+  return raw.split(' | ').some((s) => s.trim() === source)
+}
+
 // ---- population / potentially-missed children ----
 export interface PopulationSummary {
   totalPopulation: number
