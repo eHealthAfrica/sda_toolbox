@@ -30,12 +30,13 @@ from typing import Any, Callable, Mapping, Optional
 
 import pandas as pd
 
+from toolbox.dataops import thresholds
 from toolbox.dataops.checks import Finding, Report, require_non_empty
 
 TOOL = 'disaggregate'
 
 # Sheets in the workbook above which writing (and opening it) is likely to be slow.
-MANY_SHEETS = 500
+MANY_SHEETS = thresholds.get('disaggregate.many_sheets')
 # Excel's limit on the length of a sheet name.
 SHEET_NAME_MAX = 31
 EXAMPLES_SHOWN = 3

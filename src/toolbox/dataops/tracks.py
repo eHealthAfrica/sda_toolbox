@@ -27,6 +27,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 
 import pandas as pd
 
+from toolbox.dataops import thresholds
 from toolbox.dataops.checks import (
     Finding, Report, max_invalid_geometries, require_crs, require_non_empty,
 )
@@ -38,13 +39,15 @@ TOOL = 'track_compiler'
 FILTER_KEY = 'track_filter'
 
 # A file with fewer points than this is too small for a share of it to mean anything.
-MIN_POINTS_FOR_SHARES = 100
+MIN_POINTS_FOR_SHARES = thresholds.get('tracks.min_points_for_shares')
 # Share of the points whose coordinates or speed could not be read above which it is worth saying.
-UNREADABLE_ABOVE = 0.05
+UNREADABLE_ABOVE = thresholds.get('tracks.unreadable_share')
 # Share of the readable points removed as invalid above which it is worth saying.
-REMOVED_ABOVE = 0.5
+REMOVED_ABOVE = thresholds.get('tracks.removed_share')
 # Share of the tracks inside the chosen states below which the states are probably the wrong ones.
-FEW_IN_STATES_BELOW = 0.05
+FEW_IN_STATES_BELOW = thresholds.get('tracks.few_in_states_share')
+# Share of the track geometries that are invalid above which it is worth saying.
+INVALID_GEOMETRY_ABOVE = thresholds.get('tracks.invalid_geometry_share')
 
 TIMESTAMP_SHAPE = 'month/day/year hour:minute:second, for example 03/27/2026 09:15:30'
 INVALID_TRACKS = 'speed of 1 m/s or more, or outside 07:00-16:59'
@@ -140,7 +143,7 @@ def validate_input(tracks: pd.DataFrame, states: Optional[Sequence[Any]] = None,
     crs = require_crs(tracks, 'The tracks file', fatal=bool(states))
     if crs is not None and crs.fatal:
         crs.message += ' It cannot be clipped to a state without one.'
-    report.add(crs, max_invalid_geometries(tracks, 'tracks', warn_above=0.05, fail_above=None), *_filter_findings(summary, apply_filter))
+    report.add(crs, max_invalid_geometries(tracks, 'tracks', warn_above=INVALID_GEOMETRY_ABOVE, fail_above=None), *_filter_findings(summary, apply_filter))
     return report.raise_if_fatal()
 
 

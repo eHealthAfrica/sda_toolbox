@@ -3,6 +3,8 @@ from fastapi import APIRouter, UploadFile
 
 from toolbox.models import State
 from toolbox.utils import logger, timer
+from toolbox.dataops import mlos_fixer as fixer_checks
+from toolbox.dataops.mlos_standardize import find_guid_column
 from toolbox.utils.offload import run_heavy
 from toolbox.tools import generate_output_name
 from toolbox.access.read_mgr import read_dataset
@@ -46,6 +48,15 @@ async def fix_operations(settlement_file: UploadFile, shift_points: bool=False, 
             'state info is required',
             'state information is needed to retrieve ward and settlement extent boundary from GDB')
 
+    # No latitude/longitude columns for shifting, text coordinates, no ward or take-off column for populating, or no
+    # rows would each stop the run with a Python error: refused as bad input (422) with what to fix. Milder findings
+    # come back as a warning header (hardening: DataOps).
+    checks = await run_heavy(
+        lambda: fixer_checks.validate_input(
+            settlement_data, shift_points=shift_points, set_global_id=set_global_id,
+            populate_takeoff=populate_takeoff))
+    rows_in = len(settlement_data)
+
     def apply_fixes(data: pd.DataFrame) -> pd.DataFrame:
         if shift_points:
             print("Shifting Points with Proximity Issues")
@@ -67,5 +78,10 @@ async def fix_operations(settlement_file: UploadFile, shift_points: bool=False, 
     # Shifting points, takeoff points and the duplicate search each run for minutes: keep them off the event loop.
     settlement_data = await run_heavy(apply_fixes, settlement_data)
 
+    fixer_checks.check_output(
+        checks, settlement_data, rows_in, set_global_id=set_global_id, guid_column=find_guid_column(settlement_data))
+
     save_name = generate_output_name(settlement_file.filename, 'csv', 'fixed')
-    return await afile_response(lambda path: settlement_data.to_csv(path, index=False), '.csv', 'text/csv', save_name)
+    return await afile_response(
+        lambda path: settlement_data.to_csv(path, index=False), '.csv', 'text/csv', save_name,
+        headers=checks.headers())

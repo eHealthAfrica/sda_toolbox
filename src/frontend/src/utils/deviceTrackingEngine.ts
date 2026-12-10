@@ -40,6 +40,10 @@ export interface TeamDevice {
   imei: string | null
   kind: DeviceKind
   invalid: boolean
+  // The backend's reason the team code is invalid (from team_code_issue), when it gave one.
+  issue: string | null
+  // How the area names were found (team_code_placement); 'Hybrid' when the rows disagree.
+  placement: string | null
   // One entry per day of the result; null = sent nothing that day.
   days: Array<DayCell | null>
 }
@@ -93,11 +97,17 @@ export function buildTeamDevices(data: NormalizedDeviceData): TeamDevice[] {
         imei: row.imei,
         kind: row.kind,
         invalid: false,
+        issue: null,
+        placement: row.placement,
         days: Array<DayCell | null>(nDays).fill(null),
       }
       byKey.set(key, td)
     }
-    if (row.flags.invalidCode) td.invalid = true
+    if (row.placement && row.placement !== td.placement) td.placement = td.placement ? 'Hybrid' : row.placement
+    if (row.flags.invalidCode) {
+      td.invalid = true
+      td.issue = td.issue ?? row.codeIssue
+    }
     const device = categoryOf(deviceSet, row.flags)
     const work = categoryOf(workSet, row.flags)
     const cell = td.days[row.dayIndex]
@@ -333,6 +343,7 @@ export interface InvalidLine {
   code: string
   imei: string
   problem: string
+  placement: string
   days: number
   tracks: number
 }
@@ -554,7 +565,8 @@ export function buildModel(engine: Engine): DashboardModel {
       ward: td.ward,
       code: td.code ?? '(blank)',
       imei: td.imei ?? '(none)',
-      problem: diagnoseTeamCode(td.code, params.activityCode),
+      problem: td.issue ?? diagnoseTeamCode(td.code, params.activityCode),
+      placement: td.placement ?? '—',
       days: new Set(seen.map((r) => r.i)).size,
       tracks: tracksOf(seen),
     })

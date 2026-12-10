@@ -18,6 +18,7 @@ import {
   countUniqueColumn,
   countUniqueKeys,
   lgaKey,
+  recordHasSource,
   wardKey,
 } from '../../utils/reachAggregate'
 import type {
@@ -51,22 +52,19 @@ import ReachSettlementListTable from './ReachSettlementListTable'
 import TabbedPanel from '../common/TabbedPanel'
 
 // The shared state -> LGA -> ward drill-down every chart on this page (bar
-// charts, the map, the settlement table) participates in — except
-// SourceBreakdownChart ("Validated by"), which stays a whole-result view by
-// request, since it answers "which data source confirmed this" rather than
-// "where geographically."
+// charts, the map, the settlement table) participates in. The "Validated by"
+// chart follows it too, and also drives a second filter of its own: clicking
+// a source bar narrows everything else to settlements that source confirmed.
 type DrillLevel = 'state' | 'lga' | 'ward'
 
 // Whole-result figures that don't change as the drill selection moves — the
-// dataset's own size (how many states/LGAs/wards/settlements it covers) and
-// the "Validated by" source breakdown, which is deliberately not scoped.
+// dataset's own size (how many states/LGAs/wards/settlements it covers).
 interface ReachAnalysis {
   columns: DetectedColumns
   totalSettlements: number
   totalStates: number
   totalLgas: number
   totalWards: number
-  sourceCounts: SourceCount[]
   records: ReachRecord[]
 }
 
@@ -74,6 +72,10 @@ interface ReachAnalysis {
 // below the breadcrumb all read from this instead of `analysis` directly.
 interface ReachScopedView {
   records: ReachRecord[]
+  // Source breakdown for the drill scope BEFORE the source filter, so the
+  // chart keeps every source visible and the filter can be switched or cleared.
+  sourceCounts: SourceCount[]
+  drillRecordCount: number
   groupColumn: string | null
   visitationCounts: CountEntry<ReachVisitationStatus>[]
   reachCounts: ReachCountEntry[]
@@ -94,6 +96,9 @@ export default function ReachAnalysisPage() {
   const [resultBlob, setResultBlob] = useState<Blob | null>(null)
   const [drillState, setDrillState] = useState<string | null>(null)
   const [drillLga, setDrillLga] = useState<string | null>(null)
+  // Set by clicking a bar in the "Validated by" chart: narrows every other
+  // card, chart, the map and the list to settlements that source confirmed.
+  const [sourceFilter, setSourceFilter] = useState<string | null>(null)
   // Which of the map/list views is showing inside the shared TabbedPanel
   // frame below — same "one frame, one tab bar" convention as
   // H2HTrackingPage's settlementView, including defaulting to the table
@@ -117,6 +122,7 @@ export default function ReachAnalysisPage() {
     setError(null)
     setDrillState(null)
     setDrillLga(null)
+    setSourceFilter(null)
     setRunInfo({
       plannedFileName: input.plannedSettlementsFile?.name ?? null,
       dataSourcesFileName: input.dataSourcesFile?.name ?? null,
@@ -177,7 +183,6 @@ export default function ReachAnalysisPage() {
       totalStates: countUniqueColumn(records, columns.state),
       totalLgas: countUniqueKeys(records, (r) => lgaKey(r, columns.state, columns.lga)),
       totalWards: countUniqueKeys(records, (r) => wardKey(r, columns.state, columns.lga, columns.ward)),
-      sourceCounts: computeSourceCounts(records),
       records,
     }
   }, [result])
@@ -201,14 +206,17 @@ export default function ReachAnalysisPage() {
     if (!analysis) return null
     const { columns, records } = analysis
 
-    let scopedRecords = records
-    if (drillState) scopedRecords = scopedRecords.filter((r) => cellText(r, columns.state) === drillState)
-    if (drillLga) scopedRecords = scopedRecords.filter((r) => cellText(r, columns.lga) === drillLga)
+    let drillRecords = records
+    if (drillState) drillRecords = drillRecords.filter((r) => cellText(r, columns.state) === drillState)
+    if (drillLga) drillRecords = drillRecords.filter((r) => cellText(r, columns.lga) === drillLga)
+    const scopedRecords = sourceFilter ? drillRecords.filter((r) => recordHasSource(r, sourceFilter)) : drillRecords
 
     const groupColumn = drillLevel === 'state' ? columns.state : drillLevel === 'lga' ? columns.lga : columns.ward
 
     return {
       records: scopedRecords,
+      sourceCounts: computeSourceCounts(drillRecords),
+      drillRecordCount: drillRecords.length,
       groupColumn,
       visitationCounts: computeVisitationCounts(scopedRecords),
       reachCounts: computeReachCounts(scopedRecords),
@@ -218,11 +226,16 @@ export default function ReachAnalysisPage() {
       populationSummary: computePopulationSummary(scopedRecords, columns.population),
       missedByGroup: computeMissedPopulationByGroup(scopedRecords, columns.population, groupColumn),
     }
-  }, [analysis, drillState, drillLga, drillLevel])
+  }, [analysis, drillState, drillLga, drillLevel, sourceFilter])
+
+  // Both side-by-side bar charts size their plot for the same number of rows, so they match in height.
+  const pairRows = scoped ? Math.max(scoped.accessibilityByGroup.length, scoped.missedByGroup.length) : 0
 
   const groupNoun = drillLevel === 'state' ? 'state' : drillLevel === 'lga' ? 'LGA' : 'ward'
   const groupNounPlural = drillLevel === 'state' ? 'states' : drillLevel === 'lga' ? 'LGAs' : 'wards'
-  const scopeSuffix = drillLga ? ` in ${drillState} → ${drillLga}` : drillState ? ` in ${drillState}` : ''
+  const drillSuffix = drillLga ? ` in ${drillState} → ${drillLga}` : drillState ? ` in ${drillState}` : ''
+  // Charts titled with the scope also say when the source filter is narrowing them.
+  const scopeSuffix = sourceFilter ? `${drillSuffix} · confirmed by ${sourceFilter}` : drillSuffix
 
   // Options for the settlement table's State/LGA selects. States come from
   // the whole result; LGAs only from the picked state, since an LGA name
@@ -350,6 +363,29 @@ export default function ReachAnalysisPage() {
                   <span style={{ fontWeight: 600 }}>{drillLga}</span>
                 </>
               )}
+              {sourceFilter && (
+                <button
+                  type="button"
+                  onClick={() => setSourceFilter(null)}
+                  title="Clear the source filter"
+                  style={{
+                    marginLeft: 10,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    background: '#eaf1fb',
+                    color: 'var(--color-primary)',
+                    border: '1px solid var(--color-primary)',
+                    borderRadius: 999,
+                    padding: '2px 10px',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Confirmed by {sourceFilter} ✕
+                </button>
+              )}
             </div>
 
             {resultBlob && (
@@ -391,29 +427,70 @@ export default function ReachAnalysisPage() {
             emptyMessage={`No ${groupNoun} column detected in the result.`}
             onSelect={drillLevel !== 'ward' ? handleDrillSelect : undefined}
           />
-          <SourceBreakdownChart data={analysis.sourceCounts} totalSettlements={analysis.totalSettlements} />
-
-          <AccessibilityCards counts={scoped.accessibilityCounts} />
-          <AccessibilityByStateChart
-            data={scoped.accessibilityByGroup}
-            title={`Accessibility status by ${groupNoun}${scopeSuffix}`}
-            groupLabel={groupNounPlural}
-            emptyMessage={`No ${groupNoun}/accessibility columns detected in the result.`}
-            onSelect={drillLevel !== 'ward' ? handleDrillSelect : undefined}
+          <SourceBreakdownChart
+            data={scoped.sourceCounts}
+            totalSettlements={scoped.drillRecordCount}
+            scopeSuffix={drillSuffix}
+            selectedSource={sourceFilter}
+            onSelect={(source) => setSourceFilter((current) => (current === source ? null : source))}
           />
 
-          {scoped.populationSummary ? (
-            <>
-              <PopulationSummaryCards summary={scoped.populationSummary} totalSettlements={scoped.records.length} />
-              <MissedPopulationChart
-                data={scoped.missedByGroup}
-                title={`Potentially missed children by ${groupNoun}${scopeSuffix}`}
+          {/* Accessibility and population side by side, as two aligned rows so the
+              cards in both columns share one height: row 1 is each column's title
+              cards, row 2 is each column's chart. auto-fit collapses a row to one
+              column on narrow screens, and with no population column the
+              accessibility side takes the full width. minWidth 0 on the cells is
+              what lets the charts' ResponsiveContainer shrink. */}
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 460px), 1fr))',
+              columnGap: 20,
+              alignItems: 'stretch',
+            }}
+          >
+            <div style={{ minWidth: 0 }}>
+              <AccessibilityCards counts={scoped.accessibilityCounts} />
+            </div>
+            {scoped.populationSummary && (
+              <div style={{ minWidth: 0 }}>
+                <PopulationSummaryCards summary={scoped.populationSummary} />
+              </div>
+            )}
+          </div>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 460px), 1fr))',
+              columnGap: 20,
+              alignItems: 'stretch',
+            }}
+          >
+            <div style={{ minWidth: 0 }}>
+              <AccessibilityByStateChart
+                data={scoped.accessibilityByGroup}
+                title={`Accessibility status by ${groupNoun}${scopeSuffix}`}
                 groupLabel={groupNounPlural}
-                emptyMessage={`No ${groupNoun} column detected in the result.`}
+                emptyMessage={`No ${groupNoun}/accessibility columns detected in the result.`}
                 onSelect={drillLevel !== 'ward' ? handleDrillSelect : undefined}
+                rowCount={pairRows}
               />
-            </>
-          ) : (
+            </div>
+            {scoped.populationSummary && (
+              <div style={{ minWidth: 0 }}>
+                <MissedPopulationChart
+                  data={scoped.missedByGroup}
+                  title={`Potentially missed children by ${groupNoun}${scopeSuffix}`}
+                  groupLabel={groupNounPlural}
+                  emptyMessage={`No ${groupNoun} column detected in the result.`}
+                  onSelect={drillLevel !== 'ward' ? handleDrillSelect : undefined}
+                  rowCount={pairRows}
+                />
+              </div>
+            )}
+          </div>
+
+          {!scoped.populationSummary && (
             <div
               style={{
                 background: 'var(--color-surface)',

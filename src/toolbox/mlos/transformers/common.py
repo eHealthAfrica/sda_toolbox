@@ -18,7 +18,9 @@ def update_abbreviations(row: pd.Series, col: str):
     pattern_map: dict[str, str] = CONFIG.get('ABBREVS').get('SETTLEMENT')
     for abbrev, word in pattern_map.items():
         pattern = re.compile(rf"\b{abbrev}\b\.?", re.IGNORECASE)
-        text = re.sub(pattern, word, text, re.IGNORECASE)
+        # The pattern is already compiled with IGNORECASE. (The flag used to be passed as re.sub's fourth argument,
+        # which is `count`: only the first two matches were replaced, and Python 3.13 warns about it.)
+        text = pattern.sub(word, text)
 
     return text
 

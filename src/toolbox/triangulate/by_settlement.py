@@ -82,7 +82,7 @@ def _clean_settlement_list(base_settlement: pd.DataFrame, unique_col) -> tuple[p
     states = base_settlement[set_admin.state].unique().tolist()
     states = [state.title() for state in states]
     ward_boundary = _get_ward_boundary(states)
-    std_settlement = standardize_admin_records_to_boundary(base_settlement, set_admin, ward_boundary)
+    std_settlement = standardize_admin(base_settlement, set_admin)
 
     std_settlement[f'{set_admin.settlement}_2'] = std_settlement.apply(
         update_abbreviations, args=(set_admin.settlement,), axis=1)

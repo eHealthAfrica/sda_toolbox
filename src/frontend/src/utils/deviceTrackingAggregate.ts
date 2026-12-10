@@ -19,6 +19,10 @@ export interface DayRow {
   lga: string
   ward: string
   teamCode: string | null
+  // Why the backend flagged the team code (team_code_issue), when it did.
+  codeIssue: string | null
+  // How the backend found the state/LGA/ward names: 'By team code', 'Hybrid' or 'By location' (team_code_placement).
+  placement: string | null
   imei: string | null
   kind: DeviceKind
   date: string // YYYY-MM-DD
@@ -97,6 +101,8 @@ export function normalizeDeviceRecords(records: DeviceTrackingRecord[], columns:
       lga: text(record.lganame) ?? UNPLACED,
       ward: text(record.wardname) ?? UNPLACED,
       teamCode: text(record.team_code),
+      codeIssue: text(record.team_code_issue),
+      placement: text(record.team_code_placement),
       imei,
       kind: deviceKind(imei),
       date,
@@ -151,26 +157,29 @@ export function normalizeDeviceRecords(records: DeviceTrackingRecord[], columns:
 
 // ---- team code diagnosis ---------------------------------------------------------
 
-// The backend only says "Invalid Team Code"; this says what is wrong with the
-// code, using the same pattern it checks (team_code_review): two-letter state,
-// 3-character LGA, 3-4 character ward, the campaign code, a 3-digit team
-// number, joined by "-".
+// The backend says why a team code is invalid in team_code_issue (it reads the
+// code state -> LGA -> ward against the team code map). This is only the
+// fallback for results that do not carry that column, so it checks the shape
+// of the code alone: 2-letter state, 3-character LGA, a ward code of 3 to 6
+// characters (it may contain a hyphen, e.g. GND-I), the campaign code and a
+// 3-digit team number, joined by "-".
 export function diagnoseTeamCode(code: string | null, activityCode: string): string {
-  if (!code || code === '(blank)') return 'Code missing'
-  const parts = code.split('-')
+  if (!code || code === '(blank)') return 'Team code missing'
   const campaign = activityCode.trim().toUpperCase()
-  if (parts.length < 5) {
-    if (campaign && parts[parts.length - 1].toUpperCase() === campaign) return 'Team number missing'
-    if (parts.length <= 3) return 'Admin parts not separated, or missing'
-    return 'A section of the code is missing'
-  }
-  if (parts.length > 5) return 'Too many sections'
-  const [state, lga, ward, campaignPart, team] = parts
-  if (campaign && campaignPart.toUpperCase() !== campaign) return `Campaign code is not ${activityCode.trim()}`
-  if (!/^\d{3}$/.test(team)) return 'Team number is not 3 digits'
-  if (!/^[A-Z]{2}$/i.test(state)) return 'State code is not 2 letters'
-  if (!/^[A-Z0-9]{3}$/i.test(lga)) return 'LGA code is not 3 characters'
-  if (!/^[A-Z0-9]{3,4}$/i.test(ward)) return 'Ward code is not 3 to 4 characters'
+  const upper = code.trim().toUpperCase()
+  const parts = upper.split('-')
+  const [state, lga] = parts
+  if (!/^[A-Z]{2}$/.test(state)) return `Invalid state code '${state}'`
+  if (parts.length < 2) return 'LGA code missing'
+  if (!/^[A-Z0-9]{3}$/.test(lga)) return `Invalid LGA code '${lga}'`
+  const tail = campaign
+    ? upper.match(new RegExp(`^(.+)-${campaign.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-([^-]+)$`))
+    : upper.match(/^(.+)-[^-]+-([^-]+)$/)
+  if (!tail) return campaign ? `Campaign code is not ${activityCode.trim()}` : 'Ward code, campaign code or team number missing'
+  if (tail[1].split('-').length < 3) return 'Ward code missing'
+  if (!/^\d{3}$/.test(tail[2])) return 'Team number is not 3 digits'
+  const ward = tail[1].split('-').slice(2).join('-')
+  if (!/^[A-Z0-9][A-Z0-9-]{2,5}$/.test(ward)) return `Invalid ward code '${ward}'`
   return 'Does not match the campaign pattern'
 }
 

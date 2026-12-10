@@ -37,6 +37,7 @@ from typing import Any, Iterable, Optional
 import pandas as pd
 
 from toolbox import input_notes
+from toolbox.dataops import thresholds
 from toolbox.errors import DataContractError
 
 logger = logging.getLogger(__name__)
@@ -364,7 +365,7 @@ def max_value_share(
 
 
 def row_count_ratio(
-    rows_out: int, rows_in: int, label_out: str, label_in: str, *, min_ratio: float = 0.98, max_ratio: Optional[float] = None,
+    rows_out: int, rows_in: int, label_out: str, label_in: str, *, min_ratio: float = thresholds.get('row_count.min_ratio'), max_ratio: Optional[float] = None,
     code: str = 'rows_lost',
 ) -> Optional[Finding]:
     """The output should hold about as many rows as the input it was built

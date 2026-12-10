@@ -5,7 +5,42 @@
 # `environment:` list in docker-compose.yml).
 #
 # Needs Docker Compose 2.24 or newer (both `required: false` and `!reset` came in 2.24).
+
+volumes:
+  # Holds the local Postgres/PostGIS data. Docker names it <project>_postgres-data, i.e.
+  # toolbox_postgres-data, the volume your database already lives in. Never run
+  # `docker compose down -v` or `docker volume prune` here: that deletes the database.
+  postgres-data:
+
 services:
+  # The local PostGIS database. It lives in this file, not in docker-compose.yml, because a
+  # platform deployment uses a database that is hosted elsewhere (HOST in its environment
+  # settings) and must not start one of its own. .env keeps HOST=db, the name of this service.
+  db:
+    image: postgis/postgis:18-3.6
+    container_name: sda-toolbox-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${USER}
+      POSTGRES_PASSWORD: ${PASSWORD}
+      POSTGRES_DB: ${DB}
+    ports:
+      # Published on 5433, not 5432, so the native Windows Postgres (if it is running) and this one can both be up.
+      # The app does not use this port: it reaches the database as db:5432 on the compose network.
+      - "5433:5432"
+    volumes:
+      # PostgreSQL 18 images keep the data in a version folder under /var/lib/postgresql,
+      # so the volume is mounted there (not at .../data as for 16 and older).
+      - postgres-data:/var/lib/postgresql
+    networks:
+      - sda-toolbox-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${USER} -d ${DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
   app:
     # Drop the by-name list from docker-compose.yml: it would let a shell variable such as
     # USER override the value in .env.
@@ -13,3 +48,7 @@ services:
     env_file:
       - path: .env
         required: false
+    # Wait for the local database to accept connections before the app starts.
+    depends_on:
+      db:
+        condition: service_healthy

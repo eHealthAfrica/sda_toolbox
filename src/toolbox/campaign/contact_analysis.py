@@ -10,6 +10,8 @@ import pandas as pd
 from tqdm import tqdm
 from fuzzywuzzy import process
 
+from toolbox.errors import DataContractError
+from toolbox.exceptions import NoRecordsFound
 from toolbox.utils import atimer
 from toolbox.access import ReadDBData
 from toolbox.utils.offload import run_heavy
@@ -206,7 +208,16 @@ def _dataset_states(data: pd.DataFrame, admin: AdminColumns) -> list[str]:
 def read_ward_boundaries(datasets: list[pd.DataFrame]) -> pd.DataFrame:
     """The ward names of every state in the datasets, in one non-spatial read (only the name columns are fetched)."""
     states = sorted({state for data in datasets for state in _dataset_states(data, AdminColumns.create_by_search(data))})
-    boundaries =  ReadDBData('wards', True).read_data({'statename': states})
+    try:
+        boundaries = ReadDBData('wards', True).read_data({'statename': states})
+    except NoRecordsFound:
+        # Nothing in the ward boundary layer has any of these state names, which is a problem with the names in the
+        # uploads (a different spelling, a code instead of a name), not with the tool.
+        raise DataContractError(
+            code='states_not_found',
+            message=f"None of the states in the files ({', '.join(states[:6])}) is in the ward boundary layer. "
+                    'Check the state names are spelled as full state names (for example Akwa Ibom, not AKS).',
+            details={'states': states})
     return boundaries[BOUNDARY_COLUMNS]
 
 

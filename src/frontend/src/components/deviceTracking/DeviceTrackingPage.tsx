@@ -193,7 +193,8 @@ export default function DeviceTrackingPage() {
   function downloadExcel(levels: Level[]) {
     if (!engine || !ctx) return
     const summaries = levels.map((lv) => ({ name: `${LEVEL_LABEL[lv]} summary`, rows: levelSummaryRows(engine, lv) }))
-    downloadWorkbook(`${fileBase}_device_tracking.xlsx`, ctx, summaries)
+    const raw = result ? { columns: result.columns, records: result.records } : undefined
+    downloadWorkbook(`${fileBase}_device_tracking.xlsx`, ctx, summaries, raw)
   }
 
   const crumbButton = (current: boolean, onClick: () => void, label: string) => (
@@ -514,7 +515,7 @@ export default function DeviceTrackingPage() {
 
           <DeviceLineListTable
             title={`Invalid team codes in ${model.scopeName}`}
-            blurb="One row per team code and device seen in the selected days. The area is where the device's tracks fell, since the code cannot place the team."
+            blurb="One row per team code and device seen in the selected days. The area is read from the team code as far as the team code map knows it (state, then LGA, then ward); the rest comes from where the tracks fell. 'How placed' says which: by team code, by location, or hybrid (a ward or LGA code the map does not know is matched by name to the closest real one, or placed by location within the state and LGA the code names)."
             summary={
               model.invalid.length
                 ? `${model.invalid.length} code–device pairs, ${new Set(model.invalid.map((x) => x.code)).size} distinct codes.`
@@ -529,6 +530,7 @@ export default function DeviceTrackingPage() {
               { label: 'State', render: (r) => r.state },
               { label: 'LGA', render: (r) => r.lga },
               { label: 'Ward', render: (r) => r.ward },
+              { label: 'How placed', render: (r) => r.placement },
               { label: 'Team code (as recorded)', mono: true, render: (r) => <span style={{ color: '#9F1239', fontWeight: 500 }}>{r.code}</span> },
               { label: 'IMEI', mono: true, render: (r) => r.imei },
               { label: 'Problem', render: (r) => r.problem },

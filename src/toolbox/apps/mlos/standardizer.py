@@ -6,6 +6,7 @@ from toolbox.tools import generate_output_name
 from toolbox.utils import timer, logger
 from toolbox.access.read_mgr import read_dataset
 from toolbox.mlos.transform import standardize_mlos_records
+from toolbox.dataops import mlos_standardize as standardize_checks
 from toolbox.utils.offload import run_heavy
 from toolbox.utils.tempfiles import afile_response
 
@@ -35,8 +36,17 @@ async def standardize_mlos(mlos_file_path: UploadFile):
     logging.info('Standardization MLoS Records')
     mlos_data = await read_dataset(mlos_file_path)
 
+    # An empty file or one with a repeated header would stop the standardizer; milder findings (no attribute
+    # columns found, rows changed, repeated global ids) come back as a warning header (hardening: DataOps).
+    checks = await run_heavy(standardize_checks.validate_input, mlos_data)
+    rows_in = len(mlos_data)
+
     print('Standardizing MLOS...')
     standardized_mlos = await run_heavy(standardize_mlos_records, mlos_data)
+    standardize_checks.check_output(
+        checks, standardized_mlos, rows_in, guid_column=standardize_checks.find_guid_column(standardized_mlos))
     logging.info('Exporting Standardized Data')
     save_name = generate_output_name(mlos_file_path.filename, 'csv', 'standardized')
-    return await afile_response(lambda path: standardized_mlos.to_csv(path, index=False), '.csv', 'text/csv', save_name)
+    return await afile_response(
+        lambda path: standardized_mlos.to_csv(path, index=False), '.csv', 'text/csv', save_name,
+        headers=checks.headers())

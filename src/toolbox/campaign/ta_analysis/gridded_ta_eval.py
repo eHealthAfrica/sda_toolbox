@@ -7,7 +7,7 @@ import geopandas as gpd
 from toolbox.campaign.campaign_tools import update_visitation, reassess_visitation
 from toolbox.configs import CONFIG
 from toolbox.access import ReadDBData
-from toolbox.mlos import detect_unique_admin_field, construct_new_unique
+from toolbox.mlos import construct_new_unique
 
 
 def calculate_weights_totals(summary_data: pd.DataFrame) -> pd.DataFrame:
@@ -60,7 +60,8 @@ def calculate_coverage(summary_data: pd.DataFrame) -> pd.DataFrame:
     summary_data['Weighted Coverage'] = (summary_data['Visited'] * summary_data['Visited Weight']) / (
                 summary_data['Total'] * summary_data['Total Weight'])
 
-    summary_data[['Coverage', 'Weighted Coverage']].fillna(0, inplace=True)
+    summary_data['Coverage'] = summary_data['Coverage'].fillna(0)
+    summary_data['Weighted Coverage'] = summary_data['Weighted Coverage'].fillna(0)
 
     return summary_data
 

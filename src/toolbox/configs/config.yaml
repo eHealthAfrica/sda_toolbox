@@ -78,6 +78,7 @@ ABBREVS:
 DROPPING:
   H2H:
     - Prev_Coverage
+    - Prev_Weighted Coverage
     - visitation
     - is_cumm
     - Total
@@ -309,3 +310,64 @@ CHECKOUT:
     - settlementarea_globalid
 
 EXCLUDED_BDS:
+
+# Limits the DataOps data checks warn at (see toolbox/dataops/thresholds.py). The values below are the defaults:
+# change one, restart the backend, and the check uses it. A value that is not valid for its kind is ignored.
+DATAOPS_THRESHOLDS:
+  checkout:
+    # Warn when more than this share of the checkout is not in the MLoS and would be deleted.
+    removed_share: 0.2
+    # A checkout smaller than this is too small for the share above to mean anything.
+    min_rows_for_shares: 10
+  contact_analysis:
+    # Warn when a round finds fewer than this share of the baseline settlements in its states.
+    low_match_share: 0.2
+  mlos_update:
+    # Warn when fewer than this share of the MLoS codes appear in the validation files.
+    low_match_share: 0.2
+  submission_reviewer:
+    # Warn when more than this share of submissions have a blank or impossible location.
+    bad_location_share: 0.05
+    # Warn when more than this share of the reviewed submissions failed the review.
+    failed_share: 0.5
+  timespent:
+    # Warn when more than this share of the tracks have no team code.
+    blank_team_share: 0.05
+  mlos_qc:
+    # Warn when more than this share of the settlements came back flagged.
+    most_flagged_share: 0.5
+    # Warn when more than this share were set aside as 'Validated Unknown' before the checks.
+    most_set_aside_share: 0.5
+    # A file smaller than this is too small for the shares above to mean anything.
+    min_rows_for_shares: 20
+  duplicate_checker:
+    # Warn when more pairs than this are compared across all wards (a slow, heavy run).
+    warn_pairs: 1000000
+    # Warn when more than this share of the listed pairs could not be measured.
+    no_distance_share: 0.5
+    # Warn when there are more listed pairs than this many per settlement.
+    pairs_per_settlement: 1.0
+    # A list smaller than this is too small for the shares above to mean anything.
+    min_rows_for_shares: 20
+  target_area:
+    # Warn when fewer than this share of the settlements run have an area in the result.
+    min_result_share: 0.9
+  tracks:
+    # A tracks file with fewer points than this is too small for the shares below to mean anything.
+    min_points_for_shares: 100
+    # Warn when more than this share of points have coordinates or speed that cannot be read.
+    unreadable_share: 0.05
+    # Warn when more than this share of the readable points are removed as invalid.
+    removed_share: 0.5
+    # Warn when fewer than this share of the tracks fall in the chosen states.
+    few_in_states_share: 0.05
+    # Warn when more than this share of the track geometries are invalid.
+    invalid_geometry_share: 0.05
+  disaggregate:
+    # Warn when the workbook would have more sheets than this (slow to write and to open).
+    many_sheets: 500
+  row_count:
+    # Warn when a result has fewer rows than this share of the rows it was built from.
+    min_ratio: 0.98
+    # Warn when a QC result has more rows than this multiple of the rows it was built from.
+    max_ratio: 1.02

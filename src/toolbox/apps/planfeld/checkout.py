@@ -59,8 +59,10 @@ async def update_checkout(
         finally:
             remove_file(updated_checkout)
 
+    # What the data checks found (settlements about to be deleted, no ward codes...) rides along as X-Data-Warning.
+    report = getattr(result, 'report', None)
     return await afile_response(
         write_zip, '.zip', 'application/zip', 'checkout_datasets.zip',
         # The numbers the Checkout page shows; listed in sda_toolbox.py's CORS expose_headers.
-        headers={'X-Checkout-Summary': json.dumps(result.summary)},
+        headers={'X-Checkout-Summary': json.dumps(result.summary), **(report.headers() if report else {})},
     )

@@ -44,4 +44,17 @@ export interface JobRow {
   stage?: string | null
   source?: 'user' | 'canary'
   input_bytes?: number | null
+  // What the data checks found, as "<code>: <message>; <code>: <message>" (the X-Data-Warning header kept on the
+  // job). Null or absent when the run had no findings. See utils/dataWarnings.ts.
+  data_warning?: string | null
+}
+
+// One limit the data checks use, from GET /dataops/thresholds. `kind` says what the number measures: a share
+// of rows (0 to 1), a ratio between two runs' sizes, or a plain count.
+export interface DataThreshold {
+  name: string
+  kind: 'share' | 'ratio' | 'count'
+  default: number
+  value: number
+  meaning: string
 }
