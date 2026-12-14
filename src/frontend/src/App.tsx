@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import AppShell from './components/layout/AppShell'
 import type { AppView } from './components/layout/AppShell'
 import { NAV_GROUPS, VIEW_NAV_LABELS } from './components/layout/navConfig'
@@ -7,7 +7,8 @@ import type { DocsScope } from './docs/DocsPage'
 import HomePage from './components/dashboard/HomePage'
 import AdminPage from './components/admin/AdminPage'
 import type { AdminTab } from './components/admin/adminTabs'
-import { useCanAccessAdmin } from './auth/access'
+import { adminTabsFor, useCanAccessAdmin, useCurrentRole } from './auth/access'
+import { TicketsProvider, useTickets } from './components/tickets/TicketsContext'
 import H2HTrackingPage from './components/h2h/H2HTrackingPage'
 import MlosQcPage from './components/mlos/MlosQcPage'
 import DuplicateCheckerPage from './components/mlos/DuplicateCheckerPage'
@@ -37,7 +38,7 @@ import DailyReportPage from './components/dailyReport/DailyReportPage'
 const VIEW_META: Record<AppView, { title: string; subtitle: string }> = {
   dashboard: {
     title: 'Home',
-    subtitle: 'SDA Toolbox — EOC Analyst Workspace.',
+    subtitle: 'Your workspace for routine data tasks.',
   },
   h2h: {
     title: 'H2H Settlement Tracking',
@@ -162,7 +163,7 @@ const VIEW_META: Record<AppView, { title: string; subtitle: string }> = {
   },
   admin: {
     title: 'Admin',
-    subtitle: 'Platform health, job history and housekeeping for the Toolbox. Analysts do not see this page.',
+    subtitle: 'Platform health, job history, users and housekeeping for the Toolbox. Administrators see every tab, managers see Reliability, and analysts do not see this page.',
   },
   // The title and subtitle of this one follow the scope of the page; see docsMeta() below.
   docs: {
@@ -202,9 +203,11 @@ function viewClass(view: AppView, current: AppView) {
   return `view${view === current ? ' view--active' : ''}`
 }
 
-export default function App() {
+function AppContent() {
   const [view, setView] = useState<AppView>('dashboard')
-  const [adminTab, setAdminTab] = useState<AdminTab>('dashboard')
+  const role = useCurrentRole()
+  // The first tab the person's role gets: Dashboard for an administrator, Reliability for a manager.
+  const [adminTab, setAdminTab] = useState<AdminTab>(() => adminTabsFor(role)[0] ?? 'dashboard')
   const canOpenAdmin = useCanAccessAdmin()
   // The module that is open on Home (or null), the scope of the Documentation page, and the page to go
   // back to when it is closed.
@@ -239,6 +242,15 @@ export default function App() {
   }
 
   const closeDocs = useCallback(() => setView(docsReturn), [docsReturn])
+
+  // A link to a ticket (from a Slack post) takes an administrator to Admin → Tickets, which opens it.
+  const { pendingAdminTicket } = useTickets()
+  useEffect(() => {
+    if (pendingAdminTicket !== null && canOpenAdmin) {
+      setAdminTab('tickets')
+      setView('admin')
+    }
+  }, [pendingAdminTicket, canOpenAdmin])
 
   return (
     <AppShell title={meta.title} subtitle={meta.subtitle} activeView={view} onNavigate={navigate} onToggleDocs={toggleDocs}>
@@ -333,5 +345,14 @@ export default function App() {
         />
       </div>
     </AppShell>
+  )
+}
+
+// Tickets (the Report a problem dialog, My tickets) are available on every page, so their provider wraps the app.
+export default function App() {
+  return (
+    <TicketsProvider>
+      <AppContent />
+    </TicketsProvider>
   )
 }

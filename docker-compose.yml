@@ -60,6 +60,34 @@ services:
       - SLO_TARGET
       - MAX_UPLOAD_MB
       - CORS_ALLOW_ORIGINS
+      # Sign-in. ADMIN_USERNAME (an email or a user name; ADMIN_EMAIL still works) / ADMIN_PASSWORD / ADMIN_NAME create the first administrator on the first start
+      # only (who must change the password at first sign-in); remove ADMIN_PASSWORD afterwards.
+      # AUTH_SESSION_HOURS is how long a sign-in lasts (default 12). AUTH_ENABLED=0 switches sign-in off.
+      - ADMIN_USERNAME
+      - ADMIN_EMAIL
+      - ADMIN_PASSWORD
+      - ADMIN_NAME
+      - AUTH_SESSION_HOURS
+      - AUTH_BACKEND
+      - AUTH_ENABLED
+      # Tickets. TICKET_WEBHOOK_URL is the Slack webhook they are posted to (ALERT_WEBHOOK_URL is used when it is not
+      # set). PUBLIC_BASE_URL (how people open the Toolbox) gives each post an "Open in Toolbox" button.
+      - TICKET_WEBHOOK_URL
+      - TICKET_SLACK_STATUS
+      - TICKET_SLACK_HERE
+      - TICKET_PRIORITY_SCHEME
+      - TICKET_MAX_PER_HOUR
+      - TICKET_OWNERS
+      - PUBLIC_BASE_URL
+      # Asana subtasks for tickets (see .env.example). The token comes from .env only.
+      - ASANA_TOKEN
+      - ASANA_FIXES_TASK
+      - ASANA_FEATURES_TASK
+      - ASANA_AUTO
+      - ASANA_SYNC_STATUS
+      - ASANA_ASSIGNEE
+      - ASANA_DUE_BUFFER_HOURS
+      - ASANA_FIELDS
     ports:
       - "8000:8000"
     volumes:

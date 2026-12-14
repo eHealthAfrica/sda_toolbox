@@ -152,6 +152,8 @@ class JobLoggingMiddleware:
                 source=_source_of(request_headers),
                 input_bytes=_content_length(request_headers),
                 client_job_id=client_job_id,
+                # Set by AuthMiddleware (toolbox/auth), which runs outside this one. The canary is not a person.
+                username=_username(scope),
             )
         except Exception:
             # Bookkeeping must never decide whether a user's request works.
@@ -260,6 +262,12 @@ def _source_of(request_headers: dict) -> str:
     if expected and supplied and hmac.compare_digest(expected, supplied):
         return 'canary'
     return 'user'
+
+
+def _username(scope: Scope) -> Optional[str]:
+    user = scope.get('user')
+    username = user.get('username') if isinstance(user, dict) else None
+    return None if not username or username == 'canary' else username
 
 
 def _content_length(request_headers: dict) -> Optional[int]:

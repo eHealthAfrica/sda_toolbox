@@ -1,24 +1,43 @@
-// Who may see what. Today the Toolbox has no login, so every visitor is treated as an admin and the
-// Admin page is visible to all. When login and roles arrive, this file is the only place that changes:
-// make useCurrentRole() return the signed-in user's role and the sidebar, the jump menu and the Admin
-// page all follow.
+// Who may see what. The role comes from the signed-in user (AuthContext); this file turns it into the questions
+// the screens ask: may this person open Admin, and which Admin tabs do they get?
 //
-// Hiding the page in the browser is a convenience, not security. When roles ship, the admin routes on
-// the backend (/jobs/*, /incidents, /alerts, /uuid_cache and the rest of toolbox/job_tracker) must check
-// the role too, because anyone can call an API URL directly.
+//   admin    everything, including the Users and Tickets tabs
+//   manager  the tools, and the Admin page with its Reliability tab only
+//   analyst  the tools only; the Admin item is not shown
+//
+// Hiding a page in the browser is a convenience, not security. The same rules are enforced on the server for
+// every request (toolbox/auth/policy.py), so calling an admin URL directly is refused for a role without it.
 
-export type Role = 'admin' | 'analyst'
+import type { AdminTab } from '../components/admin/adminTabs'
+import type { Role } from '../types/auth'
+import { useAuth } from './AuthContext'
 
-// Roles that may open the Admin page.
-const ADMIN_ROLES: readonly Role[] = ['admin']
+export type { Role } from '../types/auth'
 
-// TODO(login): replace with the signed-in user's role (from an auth context or the session).
+export const ROLE_LABELS: Record<Role, string> = {
+  admin: 'Administrator',
+  manager: 'Manager',
+  analyst: 'Data analyst',
+}
+
+const ADMIN_TABS_BY_ROLE: Record<Role, readonly AdminTab[]> = {
+  admin: ['dashboard', 'reliability', 'jobs', 'canary', 'limits', 'dataChecks', 'uuid', 'users', 'tickets'],
+  manager: ['reliability'],
+  analyst: [],
+}
+
+// Nobody signed in (should not be on screen at all) gets the least access.
 export function useCurrentRole(): Role {
-  return 'admin'
+  const { user } = useAuth()
+  return user?.role ?? 'analyst'
+}
+
+export function adminTabsFor(role: Role): readonly AdminTab[] {
+  return ADMIN_TABS_BY_ROLE[role]
 }
 
 export function canAccessAdmin(role: Role): boolean {
-  return ADMIN_ROLES.includes(role)
+  return adminTabsFor(role).length > 0
 }
 
 export function useCanAccessAdmin(): boolean {

@@ -1,0 +1,102 @@
+# SDA Toolbox SANDBOX: a second copy of the app for testing, reached the same way as the live one.
+#
+#   live app      http://localhost:3000  (API http://localhost:8000)
+#   sandbox       http://localhost:3001  (API http://localhost:8001)
+#
+# It is NOT started by a plain `docker compose up`. Use scripts/sandbox.ps1, which passes the three compose
+# files explicitly (project name "toolbox") so the sandbox joins the live project and its network:
+#
+#   .\scripts\sandbox.ps1 up       build and start the sandbox
+#   .\scripts\sandbox.ps1 down     stop it (its data is kept)
+#   .\scripts\sandbox.ps1 reset    stop it and delete the sandbox's own jobs and login data
+#
+# What is separate from the live app:
+#   * jobs.sqlite3 and auth.sqlite3: the sandbox has its own volumes, so test runs never count toward the
+#     live success rate, incidents, Reliability page or report.
+#   * Alerts: the Slack webhook, alert emails, the canary token and the Asana token are blanked, so a test
+#     failure can never page anyone or open a live incident, and a test ticket never makes an Asana task.
+#   * Sessions: the sandbox is a different origin (port 3001), so signing in there never signs you in to the
+#     live app, and the other way round.
+#
+# What is shared on purpose:
+#   * User accounts. They live in the `users` table of the database (see src/toolbox/auth/store.py) and the
+#     sandbox reads the same table, so the same login works, and a person added or changed on the live app's
+#     Users page is there at once. Sessions and the sign-in log are tagged "sandbox", so a sandbox sign-in is
+#     never valid on the live app. If you point the sandbox at a COPY of the database (.env.sandbox), that copy
+#     needs its own users table: make the copy with the data, or run scripts/auth_postgres.sql and add an admin.
+#
+# What is shared unless you change it:
+#   * The Postgres database. By default the sandbox reads .env, exactly as the live app does, so a tool that
+#     WRITES to the database would write to the live data. To point the sandbox at a copy, create .env.sandbox
+#     (see sandbox.env.example) with HOST / PORT / DB / USER / PASSWORD for that copy.
+
+volumes:
+  sandbox-job-tracker-logs:
+  sandbox-job-tracker-data:
+
+services:
+  app-sandbox:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    # Same image as the live app: the sandbox runs the code you built, with different settings.
+    image: sda-toolbox-api:local
+    container_name: sda-toolbox-api-sandbox
+    env_file:
+      # The same settings the live app reads (database host and credentials).
+      - path: .env
+        required: false
+      # Optional overrides for the sandbox only (read after .env, so it wins). Use it to point the sandbox at a
+      # copy of the database.
+      - path: .env.sandbox
+        required: false
+    environment:
+      # Listed here, after env_file, so these always win.
+      APP_ENV: sandbox
+      ALERT_WEBHOOK_URL: ""
+      ALERT_EMAIL_TO: ""
+      TICKET_WEBHOOK_URL: ""
+      # A test ticket must never make a task on the real board.
+      ASANA_TOKEN: ""
+      CANARY_TOKEN: ""
+      CORS_ALLOW_ORIGINS: "http://localhost:3001,http://127.0.0.1:3001"
+      # The first administrator is created on the live app, never here.
+      ADMIN_USERNAME: ""
+      ADMIN_EMAIL: ""
+      ADMIN_PASSWORD: ""
+    ports:
+      - "8001:8000"
+    volumes:
+      - sandbox-job-tracker-logs:/app/src/toolbox/logs
+      - sandbox-job-tracker-data:/app/src/toolbox/data
+    networks:
+      - sda-toolbox-net
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/docs', timeout=3).status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+
+  frontend-sandbox:
+    build:
+      context: ./src/frontend
+      dockerfile: Dockerfile
+      args:
+        # Baked into the built JS: the sandbox page calls the sandbox API, and shows its orange SANDBOX strip.
+        VITE_API_BASE_URL: ${SANDBOX_API_BASE_URL:-http://localhost:8001}
+        VITE_APP_ENV: sandbox
+    image: sda-toolbox-frontend:sandbox
+    container_name: sda-toolbox-frontend-sandbox
+    ports:
+      - "3001:80"
+    networks:
+      - sda-toolbox-net
+    depends_on:
+      app-sandbox:
+        condition: service_healthy
+    restart: unless-stopped

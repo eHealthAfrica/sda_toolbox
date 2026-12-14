@@ -49,6 +49,7 @@ def parse_attributes(summary: pd.DataFrame) -> pd.DataFrame:
 
 def _analyse_device_teams(tracks_data: gpd.GeoDataFrame, campaign_code: str, vb_data: pd.DataFrame) -> pd.DataFrame:
     # The team code map is read once: it places the tracks (analytics) and is what the team codes are checked against.
+    print('Analysing Tracks Team Codes...')
     admin_map = ReadDBData('team_code', False).read_data()
     active_tracks = prepare_tracks_data(tracks_data, vb_data, admin_map)
     team_analysis = process_tracks(active_tracks)
