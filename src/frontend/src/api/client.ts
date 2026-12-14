@@ -15,7 +15,14 @@ import type { DeviceTrackingFormInput } from '../types/deviceTracking'
 import type { Incident, IncidentPatch, IncidentStatus, JobsStats, ReadyReport, StatsWindow } from '../types/reliability'
 import type { JobLogsResponse } from '../types/jobLogs'
 import type { AlertsResponse, UploadLimit, UuidCacheInfo } from '../types/admin'
+import type {
+  MyTickets, NewTicketInput, TicketConfig, TicketDetail, TicketFilters, TicketPatch, TicketQueue, TicketStats,
+} from '../types/tickets'
 import { recordDataWarning } from '../state/dataWarnings'
+import { getToken, notifyUnauthorized } from './session'
+import type {
+  AuthEvent, AuthUser, LoginResponse, NewUserInput, UserPatch, UserWithTemporaryPassword,
+} from '../types/auth'
 import { jobIdHeaders } from '../utils/jobLogs'
 import { readableBody, readableMessage } from '../utils/apiErrorText'
 import type { CheckoutFormInput, CheckoutResponse } from '../types/checkout'
@@ -30,6 +37,30 @@ import {
 } from '../utils/uploadLimit'
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL
+
+/**
+ * `init` with the signed-in person's session token added as `Authorization: Bearer <token>`. Every request
+ * to the API goes through this (see authFetch), because every route except the login and the health probes
+ * needs it.
+ */
+function withAuth(init?: RequestInit): RequestInit {
+  const token = getToken()
+  if (!token) return init ?? {}
+  const headers = new Headers(init?.headers)
+  headers.set('Authorization', `Bearer ${token}`)
+  return { ...init, headers }
+}
+
+/**
+ * fetch() plus the session token. A 401 on a request that carried a token means the session has ended (it
+ * expired, or an administrator switched the account off or changed its role), so the sign-in screen is shown.
+ */
+async function authFetch(url: string, init?: RequestInit): Promise<Response> {
+  const sentToken = getToken() !== null
+  const response = await fetch(url, withAuth(init))
+  if (response.status === 401 && sentToken) notifyUnauthorized()
+  return response
+}
 
 export class ApiError extends Error {
   status: number
@@ -72,7 +103,7 @@ let uploadLimitRequest: Promise<number | null> | null = null
 
 function getUploadLimitBytes(): Promise<number | null> {
   if (!uploadLimitRequest) {
-    const request: Promise<number | null> = fetch(`${API_BASE_URL}/upload-limit`, { signal: AbortSignal.timeout(3000) })
+    const request: Promise<number | null> = authFetch(`${API_BASE_URL}/upload-limit`, { signal: AbortSignal.timeout(3000) })
       .then((response) => (response.ok ? response.json() : null))
       .then(limitFromBody)
       .catch(() => null)
@@ -110,16 +141,16 @@ async function apiFetch(url: string, init?: RequestInit, options: { ownsWarning?
 
 async function sendRequest(url: string, init?: RequestInit): Promise<Response> {
   // The upload size check is switched off (see UPLOAD_LIMIT_CHECK_ENABLED): no lookup, no refusal.
-  if (!UPLOAD_LIMIT_CHECK_ENABLED) return fetch(url, init)
+  if (!UPLOAD_LIMIT_CHECK_ENABLED) return authFetch(url, init)
 
   const uploadBytes = init?.body instanceof FormData ? formDataBytes(init.body) : 0
-  if (uploadBytes === 0) return fetch(url, init)
+  if (uploadBytes === 0) return authFetch(url, init)
 
   const limit = await getUploadLimitBytes()
   if (limit !== null && uploadBytes > limit) throw uploadTooLarge(limit, uploadBytes)
 
   try {
-    return await fetch(url, init)
+    return await authFetch(url, init)
   } catch (error) {
     if (error instanceof TypeError) {
       const knownLimit = limit ?? (await getUploadLimitBytes())
@@ -1449,4 +1480,170 @@ export async function submitStandardizeDip(input: StandardizeDipFormInput): Prom
     blob: await response.blob(),
     warning: response.headers.get('X-Data-Warning'),
   }
+}
+
+
+// ---------------------------------------------------------------------------
+// Sign-in and users (toolbox/auth/router.py)
+// ---------------------------------------------------------------------------
+
+async function jsonOrThrow<T>(response: Response): Promise<T> {
+  await throwIfNotOk(response)
+  return (await response.json()) as T
+}
+
+/** POST /auth/login. A wrong user or password is a 401 with one message that never says which was wrong. */
+export async function login(username: string, password: string): Promise<LoginResponse> {
+  const response = await apiFetch(`${API_BASE_URL}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password }),
+  })
+  return jsonOrThrow<LoginResponse>(response)
+}
+
+/** POST /auth/logout: ends this browser's session on the server. */
+export async function logoutRequest(): Promise<void> {
+  const response = await apiFetch(`${API_BASE_URL}/auth/logout`, { method: 'POST' })
+  if (!response.ok && response.status !== 401) await throwIfNotOk(response)
+}
+
+/** GET /auth/me: who the stored session belongs to. A 401 means it is no longer valid. */
+export async function fetchMe(): Promise<AuthUser> {
+  const response = await apiFetch(`${API_BASE_URL}/auth/me`)
+  const body = await jsonOrThrow<{ user: AuthUser }>(response)
+  return body.user
+}
+
+/** POST /auth/password: change your own password. Your other sessions are signed out. */
+export async function changePassword(currentPassword: string, newPassword: string): Promise<AuthUser> {
+  const response = await apiFetch(`${API_BASE_URL}/auth/password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+  })
+  const body = await jsonOrThrow<{ user: AuthUser }>(response)
+  return body.user
+}
+
+/** GET /auth/users (administrators). */
+export async function fetchUsers(): Promise<AuthUser[]> {
+  const response = await apiFetch(`${API_BASE_URL}/auth/users`)
+  const body = await jsonOrThrow<{ users: AuthUser[] }>(response)
+  return body.users
+}
+
+/** POST /auth/users (administrators). With no password, a temporary one comes back once. */
+export async function createUser(input: NewUserInput): Promise<UserWithTemporaryPassword> {
+  const response = await apiFetch(`${API_BASE_URL}/auth/users`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+  return jsonOrThrow<UserWithTemporaryPassword>(response)
+}
+
+/** PATCH /auth/users/{id} (administrators): user name, name, role, or switch an account off or on. */
+export async function patchUser(id: string, patch: UserPatch): Promise<AuthUser> {
+  const response = await apiFetch(`${API_BASE_URL}/auth/users/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  })
+  const body = await jsonOrThrow<{ user: AuthUser }>(response)
+  return body.user
+}
+
+/** POST /auth/users/{id}/reset-password (administrators). The new password comes back once. */
+export async function resetUserPassword(id: string, password?: string): Promise<UserWithTemporaryPassword> {
+  const response = await apiFetch(`${API_BASE_URL}/auth/users/${encodeURIComponent(id)}/reset-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(password ? { password } : {}),
+  })
+  return jsonOrThrow<UserWithTemporaryPassword>(response)
+}
+
+/** GET /auth/events (administrators): recent sign-ins and user changes, never passwords. */
+export async function fetchAuthEvents(limit = 50): Promise<AuthEvent[]> {
+  const response = await apiFetch(`${API_BASE_URL}/auth/events?limit=${limit}`)
+  const body = await jsonOrThrow<{ events: AuthEvent[] }>(response)
+  return body.events
+}
+
+// ---- Tickets (toolbox/tickets) ----
+
+/** GET /tickets/config: the priority levels, ticket types and statuses. */
+export async function fetchTicketConfig(): Promise<TicketConfig> {
+  return jsonOrThrow<TicketConfig>(await apiFetch(`${API_BASE_URL}/tickets/config`))
+}
+
+/** POST /tickets: raise a ticket as the signed-in person. */
+export async function createTicket(input: NewTicketInput): Promise<TicketDetail> {
+  const response = await apiFetch(`${API_BASE_URL}/tickets`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+  return jsonOrThrow<TicketDetail>(response)
+}
+
+/** GET /tickets/mine: the signed-in person's own tickets. */
+export async function fetchMyTickets(): Promise<MyTickets> {
+  return jsonOrThrow<MyTickets>(await apiFetch(`${API_BASE_URL}/tickets/mine`))
+}
+
+/** GET /tickets/{number}: one ticket with its activity (your own, or any as an administrator). */
+export async function fetchTicket(number: number): Promise<TicketDetail> {
+  return jsonOrThrow<TicketDetail>(await apiFetch(`${API_BASE_URL}/tickets/${number}`))
+}
+
+/** POST /tickets/{number}/seen: the reporter has read the latest reply. */
+export async function markTicketSeen(number: number): Promise<void> {
+  await apiFetch(`${API_BASE_URL}/tickets/${number}/seen`, { method: 'POST' })
+}
+
+/** POST /tickets/{number}/comments. `internal` is an administrators-only note the reporter never sees. */
+export async function commentOnTicket(number: number, body: string, internal = false): Promise<TicketDetail> {
+  const response = await apiFetch(`${API_BASE_URL}/tickets/${number}/comments`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ body, internal }),
+  })
+  return jsonOrThrow<TicketDetail>(response)
+}
+
+/** GET /tickets (administrators): the queue, open and most urgent first. */
+export async function fetchTicketQueue(filters: TicketFilters): Promise<TicketQueue> {
+  const params = new URLSearchParams({ status: filters.status })
+  if (filters.rank !== null) params.set('rank', String(filters.rank))
+  if (filters.tool) params.set('tool', filters.tool)
+  if (filters.search.trim()) params.set('search', filters.search.trim())
+  return jsonOrThrow<TicketQueue>(await apiFetch(`${API_BASE_URL}/tickets?${params.toString()}`))
+}
+
+/** GET /tickets/stats (administrators). */
+export async function fetchTicketStats(): Promise<TicketStats> {
+  return jsonOrThrow<TicketStats>(await apiFetch(`${API_BASE_URL}/tickets/stats`))
+}
+
+/** GET /tickets/owners (administrators): who a ticket can be given to. */
+export async function fetchTicketOwners(): Promise<string[]> {
+  const body = await jsonOrThrow<{ owners: string[] }>(await apiFetch(`${API_BASE_URL}/tickets/owners`))
+  return body.owners
+}
+
+/** POST /tickets/{number}/asana (administrators): make the Asana subtask now. A ticket that has one is left alone. */
+export async function sendTicketToAsana(number: number): Promise<TicketDetail> {
+  return jsonOrThrow<TicketDetail>(await apiFetch(`${API_BASE_URL}/tickets/${number}/asana`, { method: 'POST' }))
+}
+
+/** PATCH /tickets/{number} (administrators): status, owner, priority. */
+export async function patchTicket(number: number, patch: TicketPatch): Promise<TicketDetail> {
+  const response = await apiFetch(`${API_BASE_URL}/tickets/${number}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  })
+  return jsonOrThrow<TicketDetail>(response)
 }

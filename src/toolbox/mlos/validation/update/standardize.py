@@ -31,11 +31,11 @@ def compare_admin_data(row: pd.Series, admin_col: str, admin_names: list) -> str
     return match[0][0]
 
 
-def compare_admin_data_ii(record_admin:str, admin_names: list) -> str:
+def compare_admin_data_ii(record_admin:str, admin_names: list, cutoff: int=80) -> str:
     # rapidfuzz with fuzzywuzzy's defaults (WRatio on lower-cased, punctuation-stripped text): the same choice as
     # fuzzywuzzy's extractBests(limit=1), many times faster.
     match = rf_process.extractOne(
-        record_admin, admin_names, scorer=rf_fuzz.WRatio, processor=rf_utils.default_process, score_cutoff=80)
+        record_admin, admin_names, scorer=rf_fuzz.WRatio, processor=rf_utils.default_process, score_cutoff=cutoff)
 
     if not match:
         return record_admin

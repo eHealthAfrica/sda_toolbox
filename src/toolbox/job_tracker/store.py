@@ -130,11 +130,13 @@ _NEW_JOB_COLUMNS = {
     'data_warning': 'TEXT',
     # The id the browser chose for this run; the live log is looked up by it (joblog.py).
     'client_job_id': 'TEXT',
+    # Who ran it: the signed-in user's name (toolbox/auth), empty for the canary and for runs before sign-in existed.
+    'username': 'TEXT',
 }
 
 _JOB_COLUMNS = (
     'id, tool, label, method, path, status, status_code, started_at, ended_at, duration_ms, error, '
-    'error_category, error_type, error_detail, traceback_hash, stage, source, input_bytes, data_warning'
+    'error_category, error_type, error_detail, traceback_hash, stage, source, input_bytes, data_warning, username'
 )
 
 
@@ -258,14 +260,16 @@ def start_job(
     source: str = 'user',
     input_bytes: Optional[int] = None,
     client_job_id: Optional[str] = None,
+    username: Optional[str] = None,
 ) -> str:
     job_id = str(uuid.uuid4())
     started_at = datetime.now(timezone.utc).isoformat()
     with _connect() as conn:
         conn.execute(
             'INSERT INTO jobs (id, tool, label, method, path, status, client_host, started_at, source, input_bytes, '
-            'client_job_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-            (job_id, tool, label, method, path, 'active', client_host, started_at, source, input_bytes, client_job_id),
+            'client_job_id, username) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            (job_id, tool, label, method, path, 'active', client_host, started_at, source, input_bytes, client_job_id,
+             username),
         )
     return job_id
 

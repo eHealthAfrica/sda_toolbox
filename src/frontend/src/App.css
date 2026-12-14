@@ -697,6 +697,93 @@
   color: var(--color-text-muted);
 }
 
+/* Greeting band: the page's top strip. It changes colour with the time of day (set in HomePage.tsx). */
+.home-hero {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px 20px;
+  padding: 18px 20px;
+  margin-bottom: 18px;
+  border-radius: 14px;
+  color: #fff;
+  background: linear-gradient(120deg, #104281 0%, #1c5cab 48%, #2a78d6 100%);
+}
+
+.home-hero--morning {
+  background: linear-gradient(120deg, #8f3a0a 0%, #b8560f 48%, #c9731a 100%);
+}
+
+.home-hero--evening {
+  background: linear-gradient(120deg, #1e1b4b 0%, #3b2f8f 48%, #5b3fa6 100%);
+}
+
+.home-hero::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.2) 1.2px, transparent 1.5px);
+  background-size: 18px 18px;
+  opacity: 0.6;
+  -webkit-mask-image: linear-gradient(90deg, transparent 25%, #000);
+  mask-image: linear-gradient(90deg, transparent 25%, #000);
+}
+
+.home-hero > * {
+  position: relative;
+  min-width: 0;
+}
+
+.home-hero__date {
+  font-size: 10.5px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  opacity: 0.8;
+}
+
+.home-hero__hello {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 3px 0 0;
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+
+.home-hero .home-search {
+  width: 340px;
+}
+
+.home-hero .home-search input {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.32);
+  color: #fff;
+}
+
+.home-hero .home-search input::placeholder {
+  color: rgba(255, 255, 255, 0.84);
+}
+
+.home-hero .home-search input:focus {
+  outline-color: #fff;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.home-hero .home-search svg {
+  color: #fff;
+}
+
+@media (max-width: 560px) {
+  .home-hero .home-search {
+    width: 100%;
+  }
+}
+
 .home-section-head {
   display: flex;
   align-items: baseline;

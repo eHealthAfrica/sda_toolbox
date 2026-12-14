@@ -1,4 +1,5 @@
 import os
+from contextlib import asynccontextmanager
 
 import uvicorn
 from fastapi import FastAPI, status
@@ -9,7 +10,11 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from toolbox import SUMMARY, DESC
 from toolbox.job_tracker import JobLoggingMiddleware
-from toolbox.job_tracker.alerts import lifespan
+from toolbox.job_tracker.alerts import lifespan as alerts_lifespan
+from toolbox.auth import service as auth_service
+from toolbox.auth.middleware import AuthMiddleware
+from toolbox.auth.router import router as auth_router
+from toolbox.tickets.router import router as tickets_router
 from toolbox.exceptions import ToolBoxExceptions
 from toolbox.utils.upload_limit import UploadSizeLimitMiddleware
 from toolbox.errors import DataContractError, data_contract_error_handler, category_headers
@@ -43,8 +48,15 @@ from toolbox.apps import (
 )
 
 
-# `lifespan` starts the notifier's background checker with the app and stops it
-# on shutdown (toolbox/job_tracker/alerts.py).
+@asynccontextmanager
+async def lifespan(app_: FastAPI):
+    """Start-up: make sure someone can sign in (toolbox/auth/service.py bootstrap), then run the notifier's
+    background checker for as long as the app is up (toolbox/job_tracker/alerts.py)."""
+    auth_service.bootstrap()
+    async with alerts_lifespan(app_):
+        yield
+
+
 app = FastAPI(title='SDA Toolbox', summary=SUMMARY, description=DESC, version='0.4', lifespan=lifespan)
 
 # CORS: added alongside src/frontend (a separate-origin Vite dev server that
@@ -75,6 +87,15 @@ _cors_origins = [
 # recorded as a user_input failure, not a crash).
 app.add_middleware(UploadSizeLimitMiddleware)
 
+# Added in this order on purpose. Starlette puts the LAST one added on the outside, so a request passes
+# CORS -> sign-in check -> job logging -> upload limit -> route:
+#   - CORS is outermost, so a 401/403 from the sign-in check still carries the CORS headers the browser needs
+#     to read it (and the preflight is answered before any sign-in is asked for);
+#   - the sign-in check is outside job logging, so a refused request is never recorded as a failed tool run and
+#     cannot count against the success rate.
+app.add_middleware(JobLoggingMiddleware)
+app.add_middleware(AuthMiddleware)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
@@ -99,19 +120,16 @@ app.add_middleware(
     expose_headers=['X-Job-Id', 'X-Data-Warning', 'X-Checkout-Summary', 'X-TA-Summary', 'X-Admin-Summary'],
 )
 
-# Automatically records a row (id, tool, status, timing) into a small
-# SQLite job-history store for every request that hits a known tool
-# endpoint — see toolbox/job_tracker/middleware.py for the full endpoint
-# map and toolbox/job_tracker/store.py for the schema. This is what backs
-# GET /jobs/summary below and, in turn, the frontend Dashboard's
-# Active/Completed/Failed counts — replacing a React-only tracker that
-# reset on every page reload and was invisible to any other user of this
-# shared instance. Added after CORSMiddleware, which — because
-# app.add_middleware() prepends to Starlette's middleware list — makes
-# this the outermost of the two; the ordering between them doesn't matter
-# for what this actually does (it never touches CORS headers), so this is
-# just "wherever is simplest to read", not a load-bearing choice.
-app.add_middleware(JobLoggingMiddleware)
+# JobLoggingMiddleware (added above, to fix its place in the order) automatically records a row (id, tool,
+# status, timing, who ran it) into a small SQLite job-history store for every request that hits a known tool
+# endpoint — see toolbox/job_tracker/middleware.py for the full endpoint map and toolbox/job_tracker/store.py
+# for the schema. This is what backs GET /jobs/summary and, in turn, the frontend Dashboard's
+# Active/Completed/Failed counts — replacing a React-only tracker that reset on every page reload and was
+# invisible to any other user of this shared instance.
+
+# Sign-in, roles and user management (toolbox/auth)
+app.include_router(auth_router)
+app.include_router(tickets_router)
 
 # MLoS Endpoints
 app.include_router(fixer.router)
@@ -169,6 +187,16 @@ async def validation_error_handler(_, exc: RequestValidationError):
             }
         ),
     )
+
+
+@app.exception_handler(auth_service.AuthError)
+async def auth_error_handler(_, exc: auth_service.AuthError):
+    # Same {msg, detail, status_code} shape as the tool exceptions below, which the frontend already turns into a
+    # readable message.
+    body = {'msg': exc.message, 'detail': '', 'status_code': exc.status_code}
+    if exc.code:
+        body['code'] = exc.code
+    return JSONResponse(status_code=exc.status_code, content=body)
 
 
 @app.exception_handler(ToolBoxExceptions)

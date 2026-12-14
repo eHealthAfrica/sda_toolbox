@@ -44,7 +44,6 @@ def cleanup_submission_admin_records(
             usable_datasets.append(result)
 
     usable_datasets = {source: data for source, data in usable_datasets}
-    print("Done Standardizing")
     return usable_datasets
 
 

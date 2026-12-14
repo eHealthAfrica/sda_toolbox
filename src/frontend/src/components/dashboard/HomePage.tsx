@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useAuth } from '../../auth/AuthContext'
 import type { AppView } from '../layout/AppShell'
 import { NAV_GROUPS } from '../layout/navConfig'
 import type { NavGroupConfig, NavItemConfig } from '../layout/navConfig'
@@ -17,6 +18,44 @@ const RECENT_RUNS_SHOWN = 3
 
 function toolMatches(tool: NavItemConfig, group: NavGroupConfig, query: string): boolean {
   return `${tool.label} ${TOOL_DESC[tool.view] ?? ''} ${group.label}`.toLowerCase().includes(query)
+}
+
+type DayPart = 'morning' | 'afternoon' | 'evening'
+
+// Before noon is morning, before 6 pm is afternoon, and the rest of the day is evening.
+function dayPart(now: Date): DayPart {
+  const hour = now.getHours()
+  return hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : 'evening'
+}
+
+// What to call the person: the first word of their display name ("Richard Nwaiwu" -> "Richard").
+function firstName(name: string): string {
+  return name.trim().split(/\s+/)[0] ?? ''
+}
+
+function DayIcon({ part }: { part: DayPart }) {
+  const common = { width: 21, height: 21, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round' as const, 'aria-hidden': true }
+  if (part === 'morning') {
+    return (
+      <svg {...common}>
+        <path d="M5 17a7 7 0 0114 0" />
+        <path d="M2 20h20M12 4v3M4.9 8.9l1.7 1.7M19.1 8.9l-1.7 1.7" />
+      </svg>
+    )
+  }
+  if (part === 'afternoon') {
+    return (
+      <svg {...common}>
+        <circle cx="12" cy="12" r="4.2" />
+        <path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M5.3 5.3L7 7M17 17l1.7 1.7M18.7 5.3L17 7M7 17l-1.7 1.7" />
+      </svg>
+    )
+  }
+  return (
+    <svg {...common} strokeLinejoin="round">
+      <path d="M20 14.5A8 8 0 019.5 4a8 8 0 1010.5 10.5z" />
+    </svg>
+  )
 }
 
 function ToolTile({ tool, onOpen }: { tool: NavItemConfig; onOpen: (view: AppView) => void }) {
@@ -47,6 +86,15 @@ interface TipState {
  */
 export default function HomePage({ onNavigate, active, onModuleChange }: HomePageProps) {
   const { jobs } = useJobTracker()
+  const { user } = useAuth()
+  // The greeting follows the clock; checking once a minute is enough to change colour at noon and at 6 pm.
+  const [now, setNow] = useState(() => new Date())
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 60_000)
+    return () => window.clearInterval(timer)
+  }, [])
+  const part = dayPart(now)
+  const who = user ? firstName(user.name) : ''
   const [query, setQuery] = useState('')
   const [openModule, setOpenModule] = useState<string | null>(null)
   const [tip, setTip] = useState<TipState | null>(null)
@@ -111,7 +159,17 @@ export default function HomePage({ onNavigate, active, onModuleChange }: HomePag
 
   return (
     <div>
-      <div className="home-head">
+      <div className={`home-hero home-hero--${part}`}>
+        <div className="home-hero__who">
+          <div className="home-hero__date">
+            {now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
+          </div>
+          <h2 className="home-hero__hello">
+            <DayIcon part={part} />
+            Good {part}
+            {who ? `, ${who}` : ''}
+          </h2>
+        </div>
         <label className="home-search" aria-label="Search tools">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
             <circle cx="7" cy="7" r="4.8" stroke="currentColor" strokeWidth="1.4" />

@@ -37,6 +37,8 @@ export interface JobRow {
   // Added by the reliability work (see "SDA Toolbox Reliability: Backend
   // Spec"). Optional because a backend that has not been upgraded yet does
   // not send them; everything that reads them must cope with undefined.
+  // The signed-in user who ran it (their user name); empty for the canary and for runs from before sign-in existed.
+  username?: string | null
   error_category?: string | null
   error_type?: string | null
   error_detail?: string | null

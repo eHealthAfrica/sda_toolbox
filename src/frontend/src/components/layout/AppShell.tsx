@@ -2,9 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useJobTracker, countJobEventsSince } from '../../state/jobTracker'
 import type { JobRecord } from '../../state/jobTracker'
+import { IS_SANDBOX } from '../../api/session'
 import { useCanAccessAdmin } from '../../auth/access'
 import { useUnresolvedIncidentCount } from '../../state/openIncidents'
+import { useTickets } from '../tickets/TicketsContext'
 import DataWarningBanner from './DataWarningBanner'
+import SandboxStrip from './SandboxStrip'
+import UserMenu from './UserMenu'
 import { ADMIN_ITEM, DASHBOARD_ITEM, NAV_GROUPS, VIEW_NAV_LABELS } from './navConfig'
 import type { AppView } from './navConfig'
 import '../../App.css'
@@ -53,6 +57,7 @@ export default function AppShell({ title, subtitle, activeView, onNavigate, onTo
   const [collapsed, setCollapsed] = useState(getInitialSidebarCollapsed)
   const showAdmin = useCanAccessAdmin()
   const unresolvedIncidents = useUnresolvedIncidentCount(showAdmin)
+  const { openReport, openMine, openCount, unread } = useTickets()
 
   useEffect(() => {
     try {
@@ -122,7 +127,7 @@ export default function AppShell({ title, subtitle, activeView, onNavigate, onTo
           {!collapsed && (
             <div>
               <div className="app-sidebar__brand-name">SDA Toolbox</div>
-              <div className="app-sidebar__brand-sub">EOC Analyst Workspace</div>
+              <div className="app-sidebar__brand-sub">{IS_SANDBOX ? 'Sandbox · for testing' : 'Settlement data workspace'}</div>
             </div>
           )}
         </div>
@@ -204,8 +209,9 @@ export default function AppShell({ title, subtitle, activeView, onNavigate, onTo
             renders from, so the two navigation surfaces can never drift out
             of sync. The notification bell is likewise now live rather than
             decorative — see the useJobTracker()-backed state above. The
-            avatar is the eHA globe mark rather than a person's initials —
-            this is a shared internal tool, not a per-user account view. */}
+            avatar is the signed-in person's initials, which opens the account
+            menu (who they are, change password, sign out) — see UserMenu. */}
+        <SandboxStrip />
         <div className="app-topbar">
           <div className="app-topbar__crumb">{title}</div>
           <div className="app-topbar__spacer" />
@@ -243,6 +249,29 @@ export default function AppShell({ title, subtitle, activeView, onNavigate, onTo
               )}
             </select>
           </div>
+          <button
+            type="button"
+            className="tk-topbtn"
+            onClick={() => openMine()}
+            title={unread > 0 ? `${unread} ticket${unread === 1 ? ' has' : 's have'} a new reply` : 'The tickets you have raised'}
+            style={{ marginRight: 8 }}
+          >
+            <span className="tk-topbtn__label">My tickets</span>
+            {openCount > 0 && <span className={`tk-topbtn__badge${unread > 0 ? ' tk-topbtn__badge--new' : ''}`}>{openCount}</span>}
+          </button>
+          <button
+            type="button"
+            className="tk-topbtn"
+            onClick={() => openReport({ view: activeView, page: title })}
+            title="Report a problem or ask for something"
+            style={{ marginRight: 8 }}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M2 4.2C2 3.5 2.6 3 3.2 3h9.6c.7 0 1.2.5 1.2 1.2v6.1c0 .7-.5 1.2-1.2 1.2H7.2L4.4 13.7v-2.2h-1.2C2.6 11.5 2 11 2 10.3V4.2z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+              <path d="M8 5.6v2.3M8 9.3v.1" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+            </svg>
+            <span className="tk-topbtn__label">Report a problem</span>
+          </button>
           <button
             type="button"
             className={`app-topbar__icon-btn app-topbar__docs-btn${activeView === 'docs' ? ' app-topbar__icon-btn--active' : ''}`}
@@ -307,7 +336,7 @@ export default function AppShell({ title, subtitle, activeView, onNavigate, onTo
               </div>
             )}
           </div>
-          <img src="/eha-mark.png" alt="eHealth Africa" className="app-topbar__avatar" />
+          <UserMenu />
         </div>
         <main className="app-main">
           <header className="app-header">
