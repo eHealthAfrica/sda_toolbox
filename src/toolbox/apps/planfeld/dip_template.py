@@ -9,6 +9,11 @@ from starlette.concurrency import run_in_threadpool
 from tqdm import tqdm
 import pandas as pd
 
+from pathlib import Path
+
+from toolbox.dataops import dip_plan as plan_checks
+from toolbox.dataops import dip_mapbook as mapbook_checks
+from toolbox.dataops.checks import Report
 from toolbox.mlos.planfeld import generate_team_dips, validate_daily_implementation_plan, merge_maps_to_dips
 from toolbox.tools import save_uploaded_file, extract_and_find_file, is_empty, generate_output_name
 from toolbox.access.export_mgr import add_to_archive
@@ -53,10 +58,22 @@ async def merge_dip_and_maps(
         os.makedirs(map_book_path, exist_ok=True)
 
         dip_zip_path = await save_uploaded_file(dip_path, temp_dir)
-        await run_in_threadpool(extract_and_find_file, dip_zip_path, dip_save_path, '.pdf')
-
         maps_zip_path = await save_uploaded_file(maps_path, temp_dir)
+
+        # An upload that is not a zip would stop the run with 'File is not a zip file'; a zip with no PDFs would give
+        # empty map books. Refused as bad input (422); DIPs with no map and the like come back as a warning header
+        # (hardening: DataOps).
+        archives = Report('dip_mapbook')
+        archives.add(mapbook_checks.validate_archive(dip_zip_path, 'The DIP upload'),
+                     mapbook_checks.validate_archive(maps_zip_path, 'The team guide maps upload'))
+        archives.raise_if_fatal()
+
+        await run_in_threadpool(extract_and_find_file, dip_zip_path, dip_save_path, '.pdf')
         await run_in_threadpool(extract_and_find_file, maps_zip_path, maps_save_path, '.csv')
+        checks = await run_heavy(
+            mapbook_checks.validate_input,
+            sorted(Path(dip_save_path).rglob('*.pdf')), sorted(Path(maps_save_path).rglob('*.pdf')),
+            lgas=[lga.strip() for lga in str(lgas).split(',')] if not is_empty(lgas) else None)
 
         def merge_and_zip() -> BytesIO:
             output_pdfs: list = merge_maps_to_dips(dip_save_path, maps_save_path, map_book_path, lgas=lgas, state=state)
@@ -74,7 +91,7 @@ async def merge_dip_and_maps(
         return StreamingResponse(
             zip_buffer,
             media_type="application/x-zip-compressed",
-            headers={"Content-Disposition": f'attachment; filename="DIP LGA Mapbook.zip"'}
+            headers={"Content-Disposition": f'attachment; filename="DIP LGA Mapbook.zip"', **checks.headers()}
         )
 
 
@@ -102,6 +119,11 @@ async def validate_microplan(settlements_file: UploadFile = File(...), team_allo
 
     dip_df = await read_dataset(settlements_file)
     team_distribution_df = await read_dataset(team_allocation_file) if team_allocation_file else None
+
+    # The validator cannot run without the team allocation, and a DIP with no state/LGA/ward/settlement, team or day
+    # column, or a team code above 10,000, stops it with a Python error: refused as bad input (422) with what to fix.
+    checks = await run_heavy(
+        plan_checks.validate_input, dip_df, team_distribution_df, need_allocation=True)
     validation_datasets: dict[str, pd.DataFrame] = await run_heavy(validate_daily_implementation_plan, dip_df, team_distribution_df)
 
     def write_workbook(path: str) -> None:
@@ -113,7 +135,7 @@ async def validate_microplan(settlements_file: UploadFile = File(...), team_allo
     return await afile_response(
         write_workbook, '.xlsx',
         'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        f"{settlements_file.filename} Validation.xlsx")
+        f"{settlements_file.filename} Validation.xlsx", headers=checks.headers())
 
 
 @router.post("/dip/generator", tags=["Microplan"])
@@ -142,8 +164,14 @@ async def generate_daily_implementation_plan(
 
     team_allocation_data = await read_dataset(team_allocation_file) if team_allocation_file else None
 
+    # Same checks as the validator (the allocation is only needed when validating): refused as bad input (422) with
+    # what to fix; milder findings come back as a warning header (hardening: DataOps).
+    checks = await run_heavy(
+        plan_checks.validate_input, dip_data, team_allocation_data, need_allocation=validate_dip)
+
     def build_zip() -> BytesIO:
         results, dip_pdfs = generate_team_dips(dip_data, validate_dip, team_allocation_data)
+        plan_checks.check_generator_output(checks, results, dip_pdfs)
 
         archive = BytesIO()
         with zipfile.ZipFile(archive, "w") as zip_file:
@@ -174,5 +202,5 @@ async def generate_daily_implementation_plan(
     return StreamingResponse(
         zip_buffer,
         media_type="application/x-zip-compressed",
-        headers={"Content-Disposition": f'attachment; filename="DIP Output.zip"'}
+        headers={"Content-Disposition": f'attachment; filename="DIP Output.zip"', **checks.headers()}
     )

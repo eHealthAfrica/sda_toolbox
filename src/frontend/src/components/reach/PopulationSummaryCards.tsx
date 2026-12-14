@@ -3,7 +3,6 @@ import StatCard from '../common/StatCard'
 
 interface PopulationSummaryCardsProps {
   summary: PopulationSummary
-  totalSettlements: number
 }
 
 // "Potentially missed children" is the population figure summed across
@@ -12,30 +11,33 @@ interface PopulationSummaryCardsProps {
 // when a population column was actually detected — see
 // utils/reachAggregate.ts::computePopulationSummary and the caveat on
 // utils/columns.ts::DetectedColumns.population.
-export default function PopulationSummaryCards({ summary, totalSettlements }: PopulationSummaryCardsProps) {
+export default function PopulationSummaryCards({ summary }: PopulationSummaryCardsProps) {
   const missedPct = summary.totalPopulation > 0 ? ((summary.missedPopulation / summary.totalPopulation) * 100).toFixed(1) : null
 
   return (
-    <section style={{ marginBottom: 24 }}>
-      <h3 style={{ fontSize: 14, marginBottom: 10 }}>Population coverage</h3>
-      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+    <section style={{ marginBottom: 24, display: 'flex', flexDirection: 'column', height: 'calc(100% - 24px)' }}>
+      <h3 style={{ fontSize: 14, marginBottom: 8 }}>Population coverage</h3>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', flex: 1 }}>
         <StatCard
           label="Target Population"
           value={summary.totalPopulation.toLocaleString()}
           accentColor="#2c5f9e"
-          hint={`across ${summary.settlementsWithPopulation.toLocaleString()} of ${totalSettlements.toLocaleString()} settlements with a population figure`}
+          hint={`from ${summary.settlementsWithPopulation.toLocaleString()} settlements`}
+          compact
         />
         <StatCard
           label="Potentially reached children"
           value={summary.visitedPopulation.toLocaleString()}
           accentColor="#0ca30c"
-          hint={missedPct ? `${(100 - Number(missedPct)).toFixed(1)}% of Target Population, in Visited settlements` : undefined}
+          compact
+          hint={missedPct ? `${(100 - Number(missedPct)).toFixed(1)}% of Target Population` : undefined}
         />
         <StatCard
           label="Potentially missed children"
           value={summary.missedPopulation.toLocaleString()}
           accentColor="#d03b3b"
-          hint={missedPct ? `${missedPct}% of Target Population, in Not Visited settlements` : undefined}
+          compact
+          hint={missedPct ? `${missedPct}% of Target Population` : undefined}
         />
       </div>
     </section>

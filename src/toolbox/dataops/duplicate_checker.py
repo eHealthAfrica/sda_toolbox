@@ -28,18 +28,19 @@ from typing import Any, Callable, Optional
 
 import pandas as pd
 
+from toolbox.dataops import thresholds
 from toolbox.dataops.checks import Finding, Report, max_duplicate_share, require_non_empty
 
 TOOL = 'duplicate_checker'
 
 # Pairs compared across all wards above which the run is likely to be slow or to use a lot of memory.
-WARN_PAIRS = 1_000_000
+WARN_PAIRS = thresholds.get('duplicate_checker.warn_pairs')
 # Share of the listed pairs with no distance above which "most could not be measured" is worth saying.
-NO_DISTANCE_ABOVE = 0.5
+NO_DISTANCE_ABOVE = thresholds.get('duplicate_checker.no_distance_share')
 # More listed pairs than settlements is unusual for a cleaned MLoS. A list shorter than MIN_ROWS_FOR_SHARES
 # is too small for a share to mean anything.
-PAIRS_PER_SETTLEMENT_ABOVE = 1.0
-MIN_ROWS_FOR_SHARES = 20
+PAIRS_PER_SETTLEMENT_ABOVE = thresholds.get('duplicate_checker.pairs_per_settlement')
+MIN_ROWS_FOR_SHARES = thresholds.get('duplicate_checker.min_rows_for_shares')
 # State_LGA_Ward_Settlement
 CODE_PARTS = 4
 

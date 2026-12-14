@@ -3,31 +3,31 @@ import logging
 import pandas as pd
 import geopandas as gpd
 
+from toolbox.access.read import ReadDBData
 from toolbox.utils import atimer
 from toolbox.utils.offload import run_heavy
 from toolbox.campaign.team_reviewer import (
     tracks_cleanup,
     match_vb_team_code,
-    build_tracks_admin_code,
     get_admin_names,
     create_unique_field,
     summarise_team_days,
     retrieve_admin_values,
     separate_code_imei,
     team_code_review,
+    review_team_codes,
+    placement_by_unique_code,
+    TeamCodeBook,
 )
 
-def prepare_tracks_data(tracks: gpd.GeoDataFrame, vb_map: pd.DataFrame) -> gpd.GeoDataFrame:
+def prepare_tracks_data(tracks: gpd.GeoDataFrame, vb_map: pd.DataFrame, admin_map: pd.DataFrame | None = None) -> gpd.GeoDataFrame:
     logging.info('Preparing tracks data for Analysis')
     tracks['track_date'] = tracks['timestamp'].dt.date
     valid_tracks = tracks_cleanup(tracks)
     if not vb_map.empty:
         valid_tracks = match_vb_team_code(vb_map, valid_tracks)
 
-    # Team codes repeat on every track point, so build each distinct one's admin code once.
-    admin_codes = {code: build_tracks_admin_code(code) for code in valid_tracks['Team Code'].unique()}
-    valid_tracks['admincode'] = [admin_codes.get(code) for code in valid_tracks['Team Code'].tolist()]  # NaN: None
-    enriched_tracks = get_admin_names(valid_tracks)
+    enriched_tracks = get_admin_names(valid_tracks, admin_map)
     enriched_tracks: gpd.GeoDataFrame = create_unique_field(enriched_tracks)
     return enriched_tracks
 
@@ -48,10 +48,17 @@ def parse_attributes(summary: pd.DataFrame) -> pd.DataFrame:
 
 
 def _analyse_device_teams(tracks_data: gpd.GeoDataFrame, campaign_code: str, vb_data: pd.DataFrame) -> pd.DataFrame:
-    active_tracks = prepare_tracks_data(tracks_data, vb_data)
+    # The team code map is read once: it places the tracks (analytics) and is what the team codes are checked against.
+    admin_map = ReadDBData('team_code', False).read_data()
+    active_tracks = prepare_tracks_data(tracks_data, vb_data, admin_map)
     team_analysis = process_tracks(active_tracks)
+    # How the state/LGA/ward names were found (team code, location or both), carried through to the result.
+    team_analysis['team_code_placement'] = team_analysis['unique_code'].map(placement_by_unique_code(active_tracks))
     daily_summary = parse_attributes(team_analysis)
-    daily_summary['team_code_flag'] = daily_summary.apply(team_code_review, args=(campaign_code,), axis=1)
+    # Team codes are checked against the map code by code (state, LGA, ward), not against where the tracks were seen.
+    reviewed = review_team_codes(daily_summary, campaign_code, TeamCodeBook.build(admin_map))
+    daily_summary['team_code_flag'] = reviewed['team_code_flag']
+    daily_summary['team_code_issue'] = reviewed['team_code_issue']
 
     return daily_summary
 
@@ -67,6 +74,6 @@ if __name__ == '__main__':
     import asyncio
     from toolbox.tracks_manager.tr import read_tracks
 
-    tracks = asyncio.run(read_tracks(r"C:\Users\enyinnaya.nwaiwu\Downloads\export_1253_2026-11-08_14-39-37_combined.gpkg"))
+    tracks = asyncio.run(read_tracks(r"C:\Workspace\NEOC\NIPDs\NOV ROUND\Analysis\GIS\Tracks.gpkg"))
     res = asyncio.run(gts_device_team_analysis(tracks, 'NIPDs', pd.DataFrame()))
     res.to_csv(r'C:\Workspace\NEOC\NIPDs\NOV ROUND\Analysis\device_analysis_d2csv')

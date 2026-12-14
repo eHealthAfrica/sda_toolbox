@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx'
 import { DEVICE_TYPES, MISSED_BUCKETS } from '../types/deviceTracking'
+import type { DeviceTrackingRecord } from '../types/deviceTracking'
 import type { DayInfo } from './deviceTrackingAggregate'
 import type { ConflictLine, DashboardModel, FlagSetModel, InvalidLine } from './deviceTrackingEngine'
 
@@ -104,6 +105,7 @@ export function invalidCodeRows(lines: InvalidLine[]): ExportRow[] {
     State: r.state,
     LGA: r.lga,
     Ward: r.ward,
+    'How placed': r.placement,
     'Team code (as recorded)': r.code,
     IMEI: r.imei,
     Problem: r.problem,
@@ -129,10 +131,20 @@ export interface SummarySheet {
   rows: ExportRow[]
 }
 
+// The daily summary exactly as POST /tracking/devices returned it: one row per
+// team code + IMEI + day, every column in the backend's order. Unlike the
+// other sheets it is not narrowed by the area, dates or filters on screen.
+export interface RawSummary {
+  columns: string[]
+  records: DeviceTrackingRecord[]
+}
+
+export const RAW_SUMMARY_SHEET = 'Daily summary (raw data)'
+
 // The workbook: the chosen state / LGA / ward summary sheets first, then the
-// tables that are always included. Sheet names are Excel's 31-character
-// maximum or less, and unique.
-export function downloadWorkbook(filename: string, ctx: ExportContext, summaries: SummarySheet[]): void {
+// tables that are always included, then the raw daily summary when given.
+// Sheet names are Excel's 31-character maximum or less, and unique.
+export function downloadWorkbook(filename: string, ctx: ExportContext, summaries: SummarySheet[], raw?: RawSummary): void {
   const workbook = XLSX.utils.book_new()
   const used = new Set<string>()
   const add = (name: string, rows: ExportRow[]) => {
@@ -154,5 +166,12 @@ export function downloadWorkbook(filename: string, ctx: ExportContext, summaries
   for (const fm of ctx.model.flags) add(`${sheetNames[fm.set.id] ?? fm.set.title} by date`, flagDateRows(ctx, fm))
   add('Invalid team codes', invalidCodeRows(ctx.model.invalid))
   add('Code-device conflicts', conflictRowsForExport(ctx.model.conflicts))
+  if (raw) {
+    used.add(RAW_SUMMARY_SHEET.toLowerCase())
+    const sheet = raw.records.length
+      ? XLSX.utils.json_to_sheet(raw.records, { header: raw.columns })
+      : XLSX.utils.aoa_to_sheet([raw.columns.length ? raw.columns : ['No rows in the result']])
+    XLSX.utils.book_append_sheet(workbook, sheet, RAW_SUMMARY_SHEET)
+  }
   XLSX.writeFile(workbook, filename)
 }

@@ -208,6 +208,8 @@ class Responsive(unittest.TestCase):
 
 FRAME = pd.DataFrame({'unique_code': ['a', 'b'], 'name': ['x', 'y']})
 CSV = ('file', '.csv', 'text/csv')
+# An MLoS: the standardizer refuses a file with no take-off point column (dataops/mlos_standardize.py).
+MLOS_FRAME = FRAME.assign(take_off_point=['Duma PHC', 'Duma HP'])
 
 
 # ---------------------------------------------------------------------------------------- MLoS routes
@@ -216,9 +218,19 @@ class TestMlosRoutes(Responsive):
     def test_standardizer(self):
         route = load_route(
             'apps/mlos/standardizer.py',
-            **{'toolbox.access.read_mgr': dict(read_dataset=serving(FRAME)),
-               'toolbox.mlos.transform': dict(standardize_mlos_records=slow(FRAME))})
+            **{'toolbox.access.read_mgr': dict(read_dataset=serving(MLOS_FRAME)),
+               'toolbox.mlos.transform': dict(standardize_mlos_records=slow(MLOS_FRAME))})
         result = self.check(lambda: route.standardize_mlos(upload()))
+        self.assertEqual(result[:3], CSV)
+
+    def test_admin_standardizer(self):
+        route = load_route(
+            'apps/mlos/standardize_admin.py',
+            **{'toolbox.access.read_mgr': dict(read_dataset=serving(MLOS_FRAME)),
+               'toolbox.mlos.admin_boundary': dict(
+                   dataset_states=lambda *_a: ['Kano'], read_boundary=lambda *_a: FRAME,
+                   standardize_admin_names=slow(MLOS_FRAME), states_without_boundary=lambda *_a: [])})
+        result = self.check(lambda: route.standardize_admin_boundary(upload()))
         self.assertEqual(result[:3], CSV)
 
     def test_duplicate_checker(self):
@@ -956,6 +968,7 @@ ON_THE_LOOP_FORBIDDEN = {
     'apps/mlos/fixer.py': {'auto_shift_points', 'populate_global_id', 'populate_takeoff_point'},
     'apps/mlos/qc_mlos.py': {'standardize_mlos_records', 'construct_new_unique', 'detect_unique_admin_field'},
     'apps/mlos/standardizer.py': {'standardize_mlos_records'},
+    'apps/mlos/standardize_admin.py': {'standardize_admin_names', 'read_boundary', 'count_admin_names', 'find_admin_columns'},
     'apps/mlos/update_validation.py': {'load_workbook', 'common_transformations', 'update_mlos', 'concat'},
     'apps/planfeld/dip.py': {'populate_daily_implementation_plan', 'standardize_dip'},
     'apps/planfeld/dmp.py': {'extract_and_retrieve_datasets'},

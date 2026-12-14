@@ -1,0 +1,170 @@
+"""Tests for the MLoS admin-name standardizer data checks (toolbox/dataops/mlos_admin_standardize.py).
+
+Run from the repo root:  python -m unittest tests.test_dataops_mlos_admin_standardize -v
+Pandas only (see test_dataops.py): the tool's own column finder is replaced by passing the columns in.
+"""
+import json
+import unittest
+
+import pandas as pd
+
+from tests import test_dataops  # noqa: F401  (puts the package, and the FastAPI stand-in, on the path)
+from toolbox.errors import DataContractError
+from toolbox.dataops import mlos_admin_standardize as admin
+
+COLUMNS = {'state': 'State', 'lga': 'LGA', 'ward': 'Ward', 'settlement': 'Settlement'}
+
+
+def mlos(states=('Kano',), lgas=('Gwale', 'Nasarawa'), wards=('Dausayi', 'Kano Road'), per=1):
+    rows = [(s, l, w, f'{w} {i}') for s in states for l in lgas for w in wards for i in range(per)]
+    return pd.DataFrame(rows, columns=['State', 'LGA', 'Ward', 'Settlement'])
+
+
+def codes(report):
+    return [f.code for f in report.findings]
+
+
+class Counting(unittest.TestCase):
+    def test_counts_unique_states_lgas_and_wards(self):
+        self.assertEqual(admin.count_admin_names(mlos(), COLUMNS), {'states': 1, 'lgas': 2, 'wards': 4})
+
+    def test_the_same_lga_or_ward_name_in_another_place_counts_again(self):
+        data = mlos(states=('Kano', 'Kaduna'), lgas=('Gwale',), wards=('Central',))
+        self.assertEqual(admin.count_admin_names(data, COLUMNS), {'states': 2, 'lgas': 2, 'wards': 2})
+
+    def test_rows_with_blank_parts_are_not_counted_at_that_level(self):
+        data = mlos(lgas=('Gwale',), wards=('Dausayi',))
+        data.loc[0, 'Ward'] = None
+        data.loc[0, 'LGA'] = '   '
+        data = pd.concat([data, pd.DataFrame({'State': ['Kano'], 'LGA': ['Gwale'], 'Ward': [None],
+                                              'Settlement': ['x']})], ignore_index=True)
+        self.assertEqual(admin.count_admin_names(data, COLUMNS), {'states': 1, 'lgas': 1, 'wards': 0})
+
+    def test_names_that_differ_only_in_case_are_different_before_they_are_standardized(self):
+        data = mlos(wards=('Dausayi', 'DAUSAYI'))
+        self.assertEqual(admin.count_admin_names(data, COLUMNS)['wards'], 4)
+
+
+class Inputs(unittest.TestCase):
+    def test_a_good_file_passes(self):
+        self.assertEqual(admin.validate_input(mlos(), COLUMNS).findings, [])
+
+    def test_an_empty_file_is_refused(self):
+        with self.assertRaises(DataContractError) as raised:
+            admin.validate_input(mlos().iloc[0:0], COLUMNS)
+        self.assertEqual(raised.exception.code, 'empty_mlos')
+
+    def test_a_repeated_header_is_refused_and_named(self):
+        data = pd.DataFrame([[1, 2, 3, 4, 5]], columns=['State', 'LGA', 'Ward', 'Settlement', 'Ward'])
+        with self.assertRaises(DataContractError) as raised:
+            admin.validate_input(data, COLUMNS)
+        self.assertIn('Ward', raised.exception.message)
+
+    def test_missing_admin_columns_are_refused_and_named(self):
+        with self.assertRaises(DataContractError) as raised:
+            admin.validate_input(mlos(), {**COLUMNS, 'ward': None, 'lga': None})
+        self.assertEqual(raised.exception.code, 'missing_admin_columns')
+        self.assertIn('LGA', raised.exception.message)
+        self.assertIn('ward', raised.exception.message)
+
+    def test_a_column_of_numbers_is_refused(self):
+        data = mlos()
+        data['Ward'] = range(len(data))
+        with self.assertRaises(DataContractError) as raised:
+            admin.validate_input(data, COLUMNS)
+        self.assertEqual(raised.exception.code, 'wrong_column_type')
+
+    def test_blank_names_are_a_warning_that_counts_the_rows(self):
+        data = mlos()
+        data.loc[0, 'Ward'] = None
+        data.loc[1, 'State'] = ''
+        report = admin.validate_input(data, COLUMNS)
+        self.assertEqual(codes(report), ['blank_admin_names'])
+        self.assertFalse(report.findings[0].fatal)
+        self.assertEqual(report.findings[0].details, {'rows': 2})
+
+
+class Outputs(unittest.TestCase):
+    def report(self):
+        return admin.validate_input(mlos(), COLUMNS)
+
+    def test_the_same_counts_and_rows_pass(self):
+        counts = {'states': 1, 'lgas': 2, 'wards': 4}
+        self.assertEqual(admin.check_output(self.report(), counts, dict(counts), 8, 8).findings, [])
+
+    def test_fewer_wards_is_a_warning_that_names_both_numbers(self):
+        report = admin.check_output(self.report(), {'states': 1, 'lgas': 2, 'wards': 415}, {'states': 1, 'lgas': 2, 'wards': 412}, 9, 9)
+        self.assertEqual(codes(report), ['admin_names_reduced'])
+        finding = report.findings[0]
+        self.assertFalse(finding.fatal)
+        self.assertIn('wards 412 (was 415)', finding.message)
+        self.assertNotIn('LGAs', finding.message)
+        self.assertEqual(finding.details, {'wards': {'before': 415, 'after': 412}})
+
+    def test_every_reduced_level_is_named(self):
+        report = admin.check_output(self.report(), {'states': 2, 'lgas': 20, 'wards': 400}, {'states': 1, 'lgas': 19, 'wards': 399}, 9, 9)
+        message = report.findings[0].message
+        for text in ('states 1 (was 2)', 'LGAs 19 (was 20)', 'wards 399 (was 400)'):
+            self.assertIn(text, message)
+
+    def test_more_names_than_the_upload_is_not_a_warning(self):
+        report = admin.check_output(self.report(), {'states': 1, 'lgas': 2, 'wards': 4}, {'states': 1, 'lgas': 3, 'wards': 5}, 8, 8)
+        self.assertEqual(report.findings, [])
+
+    def test_the_reduced_warning_never_stops_a_run(self):
+        report = admin.check_output(self.report(), {'states': 1, 'lgas': 2, 'wards': 415}, {'states': 1, 'lgas': 2, 'wards': 1}, 9, 9)
+        self.assertEqual(report.fatal, [])
+        report.raise_if_fatal()  # does not raise
+        self.assertIn('admin_names_reduced', report.headers()['X-Data-Warning'])
+
+    def test_lost_and_gained_rows_are_flagged(self):
+        counts = {'states': 1, 'lgas': 2, 'wards': 4}
+        self.assertEqual(codes(admin.check_output(self.report(), counts, counts, 8, 6)), ['rows_lost'])
+        self.assertEqual(codes(admin.check_output(self.report(), counts, counts, 8, 10)), ['rows_gained'])
+
+    def test_states_with_no_boundary_are_named(self):
+        counts = {'states': 2, 'lgas': 2, 'wards': 4}
+        report = admin.check_output(self.report(), counts, counts, 8, 8, ['Fct'])
+        self.assertEqual(codes(report), ['states_not_in_boundary'])
+        self.assertIn('Fct', report.findings[0].message)
+
+    def test_a_long_list_of_states_is_shortened(self):
+        counts = {'states': 9, 'lgas': 2, 'wards': 4}
+        report = admin.check_output(self.report(), counts, counts, 8, 8, [f'S{i}' for i in range(9)])
+        self.assertIn('and 3 more', report.findings[0].message)
+
+
+class Headers(unittest.TestCase):
+    def test_the_summary_is_json_and_carries_both_sides(self):
+        before, after = {'states': 1, 'lgas': 2, 'wards': 415}, {'states': 1, 'lgas': 2, 'wards': 412}
+        report = admin.check_output(admin.validate_input(mlos(), COLUMNS), before, after, 9, 9)
+        headers = admin.response_headers(report, before, after, 9)
+        body = json.loads(headers[admin.SUMMARY_HEADER])
+        self.assertEqual(body, {'rows': 9, 'input': before, 'output': after, 'states_not_found': []})
+        self.assertIn('X-Data-Warning', headers)
+
+    def test_the_summary_names_the_admin_columns_when_given(self):
+        counts = {'states': 1, 'lgas': 2, 'wards': 4}
+        report = admin.check_output(admin.validate_input(mlos(), COLUMNS), counts, counts, 8, 8)
+        body = json.loads(admin.response_headers(report, counts, counts, 8, None, COLUMNS)[admin.SUMMARY_HEADER])
+        self.assertEqual(body['columns'], {'state': 'State', 'lga': 'LGA', 'ward': 'Ward'})
+
+    def test_the_columns_are_left_out_when_not_given(self):
+        counts = {'states': 1, 'lgas': 2, 'wards': 4}
+        self.assertNotIn('columns', admin.summary(counts, counts, 8))
+
+    def test_no_warning_header_when_all_is_well(self):
+        counts = {'states': 1, 'lgas': 2, 'wards': 4}
+        report = admin.check_output(admin.validate_input(mlos(), COLUMNS), counts, counts, 8, 8)
+        self.assertEqual(set(admin.response_headers(report, counts, counts, 8)), {admin.SUMMARY_HEADER})
+
+    def test_headers_are_one_line_of_plain_text(self):
+        counts = {'states': 1, 'lgas': 2, 'wards': 4}
+        report = admin.check_output(admin.validate_input(mlos(), COLUMNS), counts, counts, 8, 8, ['Akéja'])
+        for value in admin.response_headers(report, counts, counts, 8, ['Akéja']).values():
+            value.encode('latin-1')
+            self.assertNotIn('\n', value)
+
+
+if __name__ == '__main__':
+    unittest.main()

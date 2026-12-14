@@ -21,6 +21,7 @@ export type AppView =
   | 'mlos-duplicate-checker'
   | 'mlos-coordinate-review'
   | 'mlos-ops'
+  | 'mlos-admin-standardize'
   | 'uuid-checker'
   | 'uuid-generator'
   | 'reach'
@@ -139,6 +140,17 @@ export const NAV_GROUPS: NavGroupConfig[] = [
               stroke="currentColor"
               strokeWidth="1.4"
             />
+          </svg>
+        ),
+      },
+      {
+        view: 'mlos-admin-standardize',
+        label: 'Standardize Admin Names',
+        badge: 'new',
+        icon: (
+          <svg viewBox="0 0 16 16" fill="none">
+            <path d="M2 4h12M2 8h8M2 12h5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+            <path d="M11 11l1.6 1.6L15 10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         ),
       },

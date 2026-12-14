@@ -11,7 +11,7 @@ from fastapi import UploadFile
 from starlette.concurrency import run_in_threadpool
 from functools import cached_property
 from sqlalchemy import create_engine, text
-from pandas.errors import ParserError, ParserWarning
+from pandas.errors import ParserError, ParserWarning, DtypeWarning
 
 from toolbox import input_notes
 from toolbox.csv_encoding import read_csv
@@ -126,7 +126,7 @@ class ReadTableData:
                         data = value
                         break
 
-        except (ParserError, ParserWarning) as e:
+        except (ParserError, ParserWarning, DtypeWarning) as e:
             logging.warning(f'Error: {e}. Attempting Alternate Solution...')
             if hasattr(content, 'seek'):
                 content.seek(0)  # the failed attempt already consumed the upload; read it again from the start

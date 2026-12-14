@@ -6,6 +6,7 @@ import { Card } from '../reliability/reliabilityShared'
 import { ADMIN_TABS } from './adminTabs'
 import type { AdminTab } from './adminTabs'
 import CanaryAlertsTab from './CanaryAlertsTab'
+import DataChecksTab from './DataChecksTab'
 import JobsIncidentsTab from './JobsIncidentsTab'
 import LimitsHealthTab from './LimitsHealthTab'
 import UuidCacheTab from './UuidCacheTab'
@@ -70,6 +71,9 @@ export default function AdminPage({ tab, onTabChange, onNavigate, active }: Admi
       </div>
       <div role="tabpanel" id="admin-panel-limits" aria-labelledby="admin-tab-limits" hidden={tab !== 'limits'}>
         <LimitsHealthTab active={on('limits')} />
+      </div>
+      <div role="tabpanel" id="admin-panel-dataChecks" aria-labelledby="admin-tab-dataChecks" hidden={tab !== 'dataChecks'}>
+        <DataChecksTab active={on('dataChecks')} />
       </div>
       <div role="tabpanel" id="admin-panel-uuid" aria-labelledby="admin-tab-uuid" hidden={tab !== 'uuid'}>
         <UuidCacheTab active={on('uuid')} />

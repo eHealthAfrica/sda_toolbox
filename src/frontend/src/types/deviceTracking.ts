@@ -131,14 +131,14 @@ export const FLAG_SETS: FlagSetDef[] = [
   {
     id: 'code',
     title: 'Team code flags',
-    blurb: 'Team codes that do not follow the campaign pattern, so the team cannot be placed by code.',
+    blurb: 'Team codes whose state, LGA or ward code is not in the team code map, or that do not end with the campaign code and a team number.',
     source: 'team_code_flag',
     cats: [
       {
         key: 'invalidCode',
         name: 'Invalid team code',
         color: '#9F1239',
-        rule: 'not state code (2) - LGA code (3) - ward code (3 to 4) - campaign code - team number (3 digits), e.g. KE-BRK-GAD-IBRA1-003',
+        rule: 'the state, LGA or ward code is not in the team code map (checked in that order), or the code does not end with the campaign code and a 3-digit team number, e.g. KE-BRK-GAD-IBRA1-003',
         backendValues: ['invalid team code'],
       },
     ],

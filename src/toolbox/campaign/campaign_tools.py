@@ -148,9 +148,9 @@ def update_day_visitation(row: pd.Series, campaign_day: int, day_col: str) -> st
     return campaign_day_status
 
 
-def final_coverage_update(row: pd.Series) -> float:
-    coverage: float = row['Coverage']
-    prev_coverage: float = row['Prev_Coverage']
+def final_coverage_update(row: pd.Series, col: str) -> float:
+    coverage: float = row[col]
+    prev_coverage: float = row[f'Prev_{col}']
 
     if pd.notna(coverage) and pd.notna(prev_coverage):
         return max([coverage, prev_coverage])

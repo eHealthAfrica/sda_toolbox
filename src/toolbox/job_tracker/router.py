@@ -130,12 +130,23 @@ def jobs_recent(
     tool: Optional[str] = None,
     category: Optional[str] = None,
     source: Optional[str] = Query(None, pattern='^(user|canary)$'),
+    has_warning: bool = Query(False),
 ) -> dict:
     """Most recent job rows (newest first), optionally filtered by status,
     tool, failure category or source (user | canary). Each row carries the
-    failure reason fields added by the reliability upgrade.
+    failure reason fields added by the reliability upgrade. `has_warning=true`
+    keeps only the runs that finished with a data-check warning (data_warning).
     """
-    return {'jobs': get_recent(limit=limit, status=status, tool=tool, category=category, source=source)}
+    return {'jobs': get_recent(limit=limit, status=status, tool=tool, category=category, source=source,
+                               has_warning=has_warning is True)}
+
+
+@router.get('/dataops/thresholds', tags=['DataOps'])
+def dataops_thresholds() -> dict:
+    """The limits the data checks use (name, kind, default, value in force, meaning). Read-only: change them in
+    configs/config.yaml under DATAOPS_THRESHOLDS."""
+    from toolbox.dataops import thresholds  # imported here: it pulls in pandas, which the rest of this router does not need
+    return {'thresholds': thresholds.describe()}
 
 
 @router.get('/incidents', tags=['Reliability'])

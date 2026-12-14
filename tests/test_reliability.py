@@ -1056,7 +1056,8 @@ class RouterFunctions(unittest.TestCase):
         self.assertEqual(table, {
             ('GET', '/jobs/summary'), ('GET', '/jobs/stats'), ('GET', '/jobs'), ('GET', '/incidents'),
             ('PATCH', '/incidents/{incident_id}'), ('GET', '/health'), ('GET', '/ready'),
-            ('GET', '/jobs/{job_id}/logs'), ('GET', '/upload-limit'), ('GET', '/jobs/report'), ('GET', '/alerts')})
+            ('GET', '/jobs/{job_id}/logs'), ('GET', '/upload-limit'), ('GET', '/jobs/report'), ('GET', '/alerts'),
+            ('GET', '/dataops/thresholds')})
         from toolbox.job_tracker.middleware import TOOL_ENDPOINTS
         tracked_paths = {path for (_, path) in TOOL_ENDPOINTS}
         for _, path in table:
@@ -1090,6 +1091,24 @@ class RouterFunctions(unittest.TestCase):
         self.assertEqual(out['overall']['completed'], 1)
         self.assertEqual(len(self.r.jobs_recent(limit=5, status='completed', tool=None, category=None,
                                                 source=None)['jobs']), 1)
+
+    def test_jobs_can_be_filtered_to_runs_with_a_data_warning(self):
+        warned = start()
+        store.finish_job(warned, 'completed', 200, data_warning='null_share: column x is 60% empty')
+        finish(start(), 'completed')
+        everything = self.r.jobs_recent(limit=10, status=None, tool=None, category=None, source=None)['jobs']
+        only_warned = self.r.jobs_recent(limit=10, status=None, tool=None, category=None, source=None,
+                                         has_warning=True)['jobs']
+        self.assertEqual(len(everything), 2)
+        self.assertEqual([j['id'] for j in only_warned], [warned])
+        self.assertIn('null_share', only_warned[0]['data_warning'])
+
+    def test_thresholds_route_lists_every_limit_read_only(self):
+        from toolbox.dataops import thresholds
+        out = self.r.dataops_thresholds()['thresholds']
+        self.assertEqual({t['name'] for t in out}, set(thresholds.THRESHOLDS))
+        for t in out:
+            self.assertEqual(set(t), {'name', 'kind', 'default', 'value', 'meaning'})
 
     def test_incident_routes(self):
         HTTPException = self.r.HTTPException  # the class the router raises (the stand-in's, not FastAPI's)

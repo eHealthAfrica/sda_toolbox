@@ -25,7 +25,8 @@ from toolbox.utils.workspace import workspace
 
 
 def process_delimited_input(cols: str | list[str]) -> list[str] | None:
-    entry = cols[0]
+    # A typed list ('Dala, Gwale') arrives as one string; a form field can also arrive as a list holding that string.
+    entry = cols if isinstance(cols, str) else cols[0]
     if entry == '':
         return None
 

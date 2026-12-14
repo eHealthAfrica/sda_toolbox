@@ -26,6 +26,7 @@ from toolbox.apps import (
     timespent,
     target_area,
     standardizer,
+    standardize_admin,
     dip_template,
     uuid_checker,
     coord_review,
@@ -93,7 +94,9 @@ app.add_middleware(
     # (toolbox/dataops); the frontend shows it next to the download.
     # X-Checkout-Summary: the counts the Checkout page shows (toolbox/apps/planfeld/checkout.py).
     # X-TA-Summary: the states a Target Area run did and did not cover (toolbox/target_area/run_summary.py).
-    expose_headers=['X-Job-Id', 'X-Data-Warning', 'X-Checkout-Summary', 'X-TA-Summary'],
+    # X-Admin-Summary: the unique states, LGAs and wards before and after the MLoS admin-name standardizer
+    # (toolbox/dataops/mlos_admin_standardize.py).
+    expose_headers=['X-Job-Id', 'X-Data-Warning', 'X-Checkout-Summary', 'X-TA-Summary', 'X-Admin-Summary'],
 )
 
 # Automatically records a row (id, tool, status, timing) into a small
@@ -115,6 +118,7 @@ app.include_router(fixer.router)
 app.include_router(qc_mlos.router)
 app.include_router(coord_review.router)
 app.include_router(standardizer.router)
+app.include_router(standardize_admin.router)
 app.include_router(h2h_validation.router)
 app.include_router(duplicate_checker.router)
 app.include_router(update_validation.router)

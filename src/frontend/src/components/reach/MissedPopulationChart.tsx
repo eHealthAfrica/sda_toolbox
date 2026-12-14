@@ -9,16 +9,19 @@ interface MissedPopulationChartProps {
   // Present at every drill level except the deepest (ward) — see
   // LgaVisitationChart.tsx's identical prop for the shared drill contract.
   onSelect?: (group: string) => void
+  // Row count to size the plot for — see AccessibilityByStateChart's identical prop.
+  rowCount?: number
 }
 
 const BAR_COLOR = '#d03b3b'
-const ROW_HEIGHT = 24
+const ROW_HEIGHT = 26
+const MAX_PLOT_HEIGHT = 440
 
 // Single by-group missed-population breakdown at the page's current drill
 // level (state, then LGA, then ward) — same shape as
 // utils/reachAggregate.ts::computeMissedPopulationByGroup.
-export default function MissedPopulationChart({ data, title, groupLabel, emptyMessage, onSelect }: MissedPopulationChartProps) {
-  const chartHeight = Math.max(160, data.length * ROW_HEIGHT)
+export default function MissedPopulationChart({ data, title, groupLabel, emptyMessage, onSelect, rowCount }: MissedPopulationChartProps) {
+  const chartHeight = Math.max(180, (rowCount ?? data.length) * ROW_HEIGHT)
 
   return (
     <div
@@ -29,9 +32,14 @@ export default function MissedPopulationChart({ data, title, groupLabel, emptyMe
         boxShadow: 'var(--shadow-sm)',
         padding: 16,
         marginBottom: 24,
+        // Fill the grid cell so two charts side by side end at the same height.
+        boxSizing: 'border-box',
+        height: 'calc(100% - 24px)',
       }}
     >
-      <h3 style={{ fontSize: 14, marginBottom: 4 }}>{title}</h3>
+      <div style={{ minHeight: 22, marginBottom: 4 }}>
+        <h3 style={{ fontSize: 14 }}>{title}</h3>
+      </div>
       <div style={{ fontSize: 11, color: 'var(--color-text-muted)', marginBottom: 8 }}>
         {data.length.toLocaleString()} {groupLabel}
         {onSelect && data.length > 0 ? ' · click a bar to drill down' : ''}
@@ -41,7 +49,7 @@ export default function MissedPopulationChart({ data, title, groupLabel, emptyMe
           {emptyMessage}
         </div>
       ) : (
-        <div style={{ maxHeight: 420, overflowY: 'auto' }}>
+        <div style={{ maxHeight: MAX_PLOT_HEIGHT, overflowY: 'auto' }}>
           <ResponsiveContainer width="100%" height={chartHeight}>
             <BarChart data={data} layout="vertical" margin={{ left: 8, right: 24, top: 4, bottom: 4 }}>
               <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="var(--color-border)" />

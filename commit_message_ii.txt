@@ -1,0 +1,62 @@
+Add DataOps checks for more tools, admin-name standardizer, data warnings UI and local PostGIS
+
+DataOps data checks
+- New pre-run checks for checkout, contact analysis, DIP generator/validator,
+  DIP map book merger, DMP combine, MLoS fixer, MLoS standardize, MLoS admin
+  standardize, MLoS update, post implementation report, submission reviewer
+  and time spent (toolbox/dataops/*.py). Each refuses bad input with a 422 that
+  says what to fix, and reports softer findings in the X-Data-Warning header.
+- Warning limits moved into one place (dataops/thresholds.py), overridable in
+  the new DATAOPS_THRESHOLDS section of configs/config.yaml; exposed read-only
+  at GET /dataops/thresholds.
+- Existing checks (tracks, duplicate checker, target area, disaggregate, MLoS,
+  coordinate review) read their limits from thresholds.py.
+- Job tracker stores each run's data_warning.
+
+MLoS admin-name standardizer
+- New POST /qc/standardize/admin (apps/mlos/standardize_admin.py,
+  mlos/admin_boundary.py): title-cases state/LGA/ward names and matches them
+  to the ward boundary spelling.
+- Frontend page (components/mlosAdmin) with a "Names that changed" table
+  worked out from the upload and the result (utils/adminStandardize.ts,
+  utils/adminChanges.ts); added to the nav, dashboard and tool docs.
+
+Data warnings in the frontend
+- api/client.ts records X-Data-Warning headers; a banner under the page title
+  lists them for the session (DataWarningBanner, state/dataWarnings.ts).
+- New Admin -> Data checks tab: findings per job and the thresholds in force.
+
+Team and device tracking
+- Team codes are checked against the team code map state -> LGA -> ward
+  (TeamCodeBook, fuzzy name matching) instead of against where the tracks
+  were seen; how the admin names were found is carried into the result.
+- Device tracking filter bar restyled into one bar; filter chips, aggregate,
+  engine and Excel export updated.
+
+Reach analysis
+- The "Validated by" chart now follows the drill scope and clicking a source
+  bar filters every other card, chart, the map and the list to it. Side-by-side
+  charts match in height.
+
+Fixes
+- GeoDataFrame zip export no longer turns every later library warning into an
+  HTTP 500 (warnings filter scoped to the one write).
+- update_abbreviations passed re.IGNORECASE as re.sub's count argument.
+- H2H drops Prev_Weighted Coverage.
+
+Local database
+- docker-compose.override.yml adds a local PostGIS 18 `db` service (port 5433,
+  postgres-data volume) that the app waits on; a platform deployment keeps
+  its hosted database.
+- scripts/refresh-db-from-native.ps1 copies the native Windows Postgres into
+  the container database, keeping a safety dump first.
+
+Canary and tests
+- canary.py --pending runs every disabled check and lists those safe to
+  enable; failures now include what the server said. New canary fixtures for
+  compiler tracks, coordinate review and MLoS standardize.
+- New tests for every new dataops module and test_warning_scope.py;
+  test_vb_matching, test_canary, test_h7_routes, test_reliability and
+  test_checkout_sync updated.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

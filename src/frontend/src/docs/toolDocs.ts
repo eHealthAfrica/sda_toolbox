@@ -361,6 +361,32 @@ export const TOOL_DOCS: ToolDoc[] = [
     ],
   },
 
+  {
+    view: 'mlos-admin-standardize',
+    module: 'MLoS',
+    endpoint: 'POST /qc/standardize/admin',
+    what:
+      'Standardizes the state, LGA and ward names of a master list to the ward boundary: names are title-cased, then each LGA and each ward (within its LGA) is matched to the spelling in the boundary layer. The ingest note on the page compares the number of unique states, LGAs and wards in the upload with the standardized file.',
+    before: [
+      'The file needs state, LGA, ward and settlement name columns, and the state names must be spelled in full (Akwa Ibom, not AKS) so they can be found in the ward boundary.',
+    ],
+    steps: [
+      'Choose the MLoS file and run.',
+      'Read the ingest note: the unique states, LGAs and wards in the upload and in the standardized file. An LGA is counted within its state and a ward within its LGA.',
+      'If any of the three is lower in the output, a warning says so. Names that were matched to the same boundary name are merged into one, so check the standardized names before using the file. The warning never blocks the result.',
+      'Download the standardized CSV.',
+    ],
+    inputs: [{ name: 'Settlement list / MLoS file', required: true, detail: `${SETTLEMENT_FILE_TYPES}.` }],
+    outputs: [
+      'A CSV: …_admin_standardized.csv with the same rows and columns as the upload.',
+      'On the page: the ingest note (unique states, LGAs and wards, before and after) and any warnings.',
+    ],
+    tables: [{ id: 'wards', why: 'The correct spelling of each state, LGA and ward name that the file’s names are matched to.' }],
+    notes: [
+      'A lower count in the output is not always a mistake: two spellings of the same ward become one name. It is a warning so that a wrong match can be seen. States the boundary does not have are named in a warning, and their LGAs and wards are left as they were.',
+    ],
+  },
+
   // ------------------------------------------------------------------------------------------- Tracking
   {
     view: 'h2h',

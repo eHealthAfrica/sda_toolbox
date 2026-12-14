@@ -5,6 +5,12 @@ import { CATEGORICAL_PALETTE } from '../../utils/colors'
 interface SourceBreakdownChartProps {
   data: SourceCount[]
   totalSettlements: number
+  // Drill scope text (' in Kano → Gwale'), appended to the title.
+  scopeSuffix?: string
+  // The source the rest of the page is currently filtered to, if any.
+  selectedSource?: string | null
+  // Clicking a bar calls this; the page toggles the filter on and off.
+  onSelect?: (source: string) => void
 }
 
 const ROW_HEIGHT = 26
@@ -14,7 +20,7 @@ const ROW_HEIGHT = 26
 // confirmed as reached — toolbox/triangulate/ttools.py::populate_sources. A
 // settlement can count toward more than one source, so these bars don't sum
 // to totalSettlements.
-export default function SourceBreakdownChart({ data, totalSettlements }: SourceBreakdownChartProps) {
+export default function SourceBreakdownChart({ data, totalSettlements, scopeSuffix = '', selectedSource = null, onSelect }: SourceBreakdownChartProps) {
   const chartHeight = Math.max(140, data.length * ROW_HEIGHT)
 
   return (
@@ -28,9 +34,10 @@ export default function SourceBreakdownChart({ data, totalSettlements }: SourceB
         marginBottom: 24,
       }}
     >
-      <h3 style={{ fontSize: 14, marginBottom: 4 }}>Validated by</h3>
+      <h3 style={{ fontSize: 14, marginBottom: 4 }}>{`Validated by${scopeSuffix}`}</h3>
       <div style={{ fontSize: 11, color: 'var(--color-text-muted)', marginBottom: 8 }}>
         Settlements each data source independently confirmed as visited — a settlement can be confirmed by more than one source
+        {onSelect && data.length > 0 ? ' · click a bar to filter the page to that source' : ''}
       </div>
       {data.length === 0 ? (
         <div style={{ padding: 40, textAlign: 'center', color: 'var(--color-text-muted)', fontSize: 13 }}>
@@ -48,9 +55,19 @@ export default function SourceBreakdownChart({ data, totalSettlements }: SourceB
                 'Confirmed by this source',
               ]}
             />
-            <Bar dataKey="count" barSize={14} radius={[0, 2, 2, 0]}>
+            <Bar
+              dataKey="count"
+              barSize={14}
+              radius={[0, 2, 2, 0]}
+              cursor={onSelect ? 'pointer' : undefined}
+              onClick={onSelect ? (entry: SourceCount) => onSelect(entry.source) : undefined}
+            >
               {data.map((entry, i) => (
-                <Cell key={entry.source} fill={CATEGORICAL_PALETTE[i % CATEGORICAL_PALETTE.length]} />
+                <Cell
+                  key={entry.source}
+                  fill={CATEGORICAL_PALETTE[i % CATEGORICAL_PALETTE.length]}
+                  fillOpacity={selectedSource && selectedSource !== entry.source ? 0.3 : 1}
+                />
               ))}
             </Bar>
           </BarChart>

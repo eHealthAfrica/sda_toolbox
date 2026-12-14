@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse
 
 from toolbox.utils import timer, logger
 from toolbox.mlos.planfeld import populate_daily_implementation_plan
+from toolbox.dataops import dmp as dmp_checks
 from toolbox.utils.offload import run_heavy
 from toolbox.utils.tempfiles import afile_response
 
@@ -53,15 +54,37 @@ async def combine_dmp_files(dmp_files: UploadFile, dip: Literal['expand', 'keep'
         FileResponse: Downloadable Excel file containing combined DMP data.
     """
 
+    # Not a zip, no CSVs, empty CSVs and sheet names Excel rejects would stop the run with a Python error: refused as
+    # bad input (422) with what to fix. Repeated or cut sheet names (which lose data) come back as a warning header
+    # (hardening: DataOps).
+    checks = await run_heavy(dmp_checks.validate_archive, dmp_files.file)
     datasets = await run_heavy(extract_and_retrieve_datasets, dmp_files)
+
+    def expand_days() -> dict[str, pd.DataFrame]:
+        # populate_daily_implementation_plan needs the name of the activity day column, which this route never gave
+        # it, so 'expand' always stopped with a TypeError. Each sheet's own day column is used; a sheet that cannot
+        # be expanded is written as it is, and named in the warning.
+        day_columns = {name: dmp_checks.find_day_column(df) for name, df in datasets.items()}
+        failed = []
+        if dip == 'expand':
+            for name, df in datasets.items():
+                if not day_columns[name]:
+                    continue
+                try:
+                    datasets[name] = populate_daily_implementation_plan(df, day_columns[name])
+                except Exception:
+                    failed.append(name)
+        dmp_checks.check_datasets(checks, datasets, expand=dip == 'expand', day_columns=day_columns, failed=failed)
+        return datasets
+
+    datasets = await run_heavy(expand_days)
     # Todo: Add a function that splits the outcome into settlements and special places {dict, [df, df]}
     def write_workbook(path: str) -> None:
         with pd.ExcelWriter(path, engine='openpyxl') as writer:
             for sheet_name, df in tqdm(datasets.items(), desc='Writing to Excel'):
-                if dip == 'expand':
-                    df = populate_daily_implementation_plan(df)
                 df.to_excel(writer, sheet_name=sheet_name[:31], index=False)
 
     return await afile_response(
         write_workbook, '.xlsx',
-        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'combined_dmp.xlsx')
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'combined_dmp.xlsx',
+        headers=checks.headers())

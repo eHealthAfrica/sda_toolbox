@@ -166,6 +166,11 @@ class CanaryCase(unittest.TestCase):
         return code, out.getvalue(), err.getvalue()
 
 
+LATER_CHECKS = ('mlos_standardize', 'duplicate_checker', 'target_area', 'coordinate_review', 'compiler_tracks')
+# Of those, the ones that have passed against the real backend and are switched on.
+PASSED_LATER = ('duplicate_checker', 'target_area', 'compiler_tracks')
+
+
 class Platform(CanaryCase):
     def test_all_pass_and_every_request_is_marked_canary(self):
         code, out, _ = self.run_canary()
@@ -330,20 +335,50 @@ class ToolChecks(CanaryCase):
         code, _, err = self.run_canary('--tool', 'nope')
         self.assertEqual(code, 2)
 
+    def test_pending_runs_only_the_disabled_checks_and_says_which_passed(self):
+        self.backend.gts_status = 500  # gts fails, h2h passes
+        code, out, _ = self.run_canary('--pending')
+        self.assertEqual(code, 1)
+        self.assertNotIn('platform_health', out)
+        self.assertIn('FAIL  gts', out)
+        self.assertIn('PASS  h2h', out)
+        self.assertIn('Passed, so safe to enable', out)
+        self.assertIn('h2h', out.split('Passed, so safe to enable')[1].splitlines()[0])
+        self.assertIn('Still failing', out)
+        self.assertIn('gts', out.split('Still failing')[1])
+        self.assertEqual(self.hook.bodies, [])  # no alert, and nothing recorded
+        self.assertFalse((self.tmp / 'logs' / 'canary' / 'state.json').exists())
+        self.assertFalse((self.tmp / 'logs' / 'canary' / 'runs.jsonl').exists())
+
+    def test_pending_with_nothing_disabled_and_with_tool_are_clear(self):
+        self.enable('gts', 'h2h')
+        code, out, _ = self.run_canary('--pending')
+        self.assertEqual(code, 0)
+        self.assertIn('every check in the manifest is enabled', out)
+        code, _, err = self.run_canary('--pending', '--tool', 'gts')
+        self.assertEqual(code, 2)
+        self.assertIn('either --tool or --pending', err)
+
     def test_the_shipped_manifest_is_valid_and_has_the_tool_checks_on(self):
         data = json.loads(REAL_MANIFEST.read_text())
         names = [c['name'] for c in data['checks']]
         self.assertEqual(names, ['platform_health', 'platform_ready', 'database_lookup',
-                                 'gts_device_tracking', 'reach', 'h2h'])
+                                 'gts_device_tracking', 'reach', 'h2h',
+                                 'mlos_standardize', 'duplicate_checker', 'target_area', 'coordinate_review',
+                                 'compiler_tracks'])
         for c in data['checks']:
             if c['name'] in ('gts_device_tracking', 'reach', 'h2h'):
                 self.assertIs(c['enabled'], True, c['name'])  # each passed against the real backend first
+            if c['name'] in LATER_CHECKS:
+                # Added later from the same fixtures: each is switched on only after `canary.py --pending` (or
+                # --tool <name>) shows it passing against the real backend, and ships off until then.
+                self.assertIs(c['enabled'], c['name'] in PASSED_LATER, c['name'])
             self.assertTrue(c['path'].startswith('/'))
         # with the tool checks switched off, only the three platform checks run
         platform_only = {'checks': [dict(c, enabled=False) if 'enabled' in c else c for c in data['checks']]}
         code, out, _ = self.run_canary(manifest=platform_only)
         self.assertEqual(code, 0, out)
-        self.assertIn('3 passed, 0 failed, 3 skipped', out)
+        self.assertIn(f'3 passed, 0 failed, {len(names) - 3} skipped', out)
 
     def test_every_fixture_the_manifest_names_ships_and_is_small(self):
         data = json.loads(REAL_MANIFEST.read_text())
@@ -366,6 +401,42 @@ class ToolChecks(CanaryCase):
             self.assertEqual(plan['State'].nunique(), 1)
             self.assertFalse([c for c in plan.columns if maker.RESULT_COLUMNS.match(str(c))], rel)
         self.assertGreaterEqual(len(pd.read_excel(base / 'reach' / 'data_sources.xlsx', sheet_name=None)), 2)
+
+
+class ServerMessage(unittest.TestCase):
+    """A failed check says what the backend said was wrong, whichever shape the error body has."""
+
+    def reply(self, body, status=422):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        return canary.Reply(status, {}, data, 1)
+
+    def test_data_problem_body(self):
+        said = canary.server_message(self.reply({'error': {'code': 'missing_columns', 'message': 'No coordinates in sheet etally',
+                                                         'details': {'sheet': 'etally'}}}))
+        self.assertIn('missing_columns', said)
+        self.assertIn('No coordinates in sheet etally', said)
+        self.assertIn('etally', said)
+
+    def test_tool_error_body(self):
+        said = canary.server_message(self.reply({'msg': 'Not Supported', 'detail': 'File format zip is not yet supported',
+                                                 'status_code': 400}, 400))
+        self.assertEqual(said, 'Not Supported | File format zip is not yet supported')
+
+    def test_refused_request_body_names_the_field(self):
+        body = {'detail': [{'loc': ['query', 'threshold'], 'msg': 'Field required', 'type': 'missing'}], 'issue': []}
+        self.assertEqual(canary.server_message(self.reply(body, 400)), 'query.threshold: Field required')
+
+    def test_plain_text_empty_and_long(self):
+        self.assertEqual(canary.server_message(self.reply(b'Internal Server Error', 500)), 'Internal Server Error')
+        self.assertEqual(canary.server_message(self.reply(b'')), '')
+        long = canary.server_message(self.reply({'msg': 'x' * 1000}), limit=50)
+        self.assertEqual(len(long), 51)
+        self.assertTrue(long.endswith('…'))
+
+    def test_the_message_reaches_the_failed_check(self):
+        problems = canary.evaluate(self.reply({'msg': 'Boom'}, 400), {'status': 200})
+        self.assertEqual(problems, ['expected HTTP 200, got 400 (the fixture may be out of date). Server said: Boom'])
+        self.assertEqual(canary.evaluate(self.reply(b'', 500), {'status': 200}), ['expected HTTP 200, got 500'])
 
 
 class Alerting(CanaryCase):

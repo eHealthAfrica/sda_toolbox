@@ -13,6 +13,7 @@ import MlosQcPage from './components/mlos/MlosQcPage'
 import DuplicateCheckerPage from './components/mlos/DuplicateCheckerPage'
 import CoordinateReviewPage from './components/mlos/CoordinateReviewPage'
 import MlosOpsPage from './components/mlosOps/MlosOpsPage'
+import AdminStandardizePage from './components/mlosAdmin/AdminStandardizePage'
 import UuidCheckerPage from './components/uuidChecker/UuidCheckerPage'
 import UuidGeneratorPage from './components/uuidGenerator/UuidGeneratorPage'
 import ReachAnalysisPage from './components/reach/ReachAnalysisPage'
@@ -61,6 +62,11 @@ const VIEW_META: Record<AppView, { title: string; subtitle: string }> = {
     title: 'MLoS · Standardize / Fixer / Update',
     subtitle:
       'POST /qc/standardize · PATCH /qc/fixer · PATCH /mlos/validation — clean up, fix, or merge validated data into a master list, with a before/after comparison of what changed.',
+  },
+  'mlos-admin-standardize': {
+    title: 'MLoS · Standardize Admin Names',
+    subtitle:
+      'POST /qc/standardize/admin — standardize the state, LGA and ward names of a master list to the ward boundary, with an ingest note that compares the unique states, LGAs and wards before and after.',
   },
   'uuid-checker': {
     title: 'UUID Checker',
@@ -253,6 +259,9 @@ export default function App() {
       </div>
       <div className={viewClass('mlos-ops', view)}>
         <MlosOpsPage />
+      </div>
+      <div className={viewClass('mlos-admin-standardize', view)}>
+        <AdminStandardizePage />
       </div>
       <div className={viewClass('uuid-checker', view)}>
         <UuidCheckerPage />

@@ -13,6 +13,7 @@ export const TOOL_DESC: Partial<Record<AppView, string>> = {
   'mlos-duplicate-checker': 'Find likely-duplicate settlements within each ward and record a review decision.',
   'mlos-coordinate-review': 'Judge whether a settlement’s original coordinate should be kept.',
   'mlos-ops': 'Clean up, fix, or merge validated data into a master list.',
+  'mlos-admin-standardize': 'Match state, LGA and ward names to the ward boundary, and see how many unique names were kept.',
   h2h: 'Coverage and visitation from GPS tracks against the gridded extent.',
   reach: 'Triangulate settlement visitation across data sources.',
   'device-tracking': 'Which teams and devices sent GPS tracks each day.',

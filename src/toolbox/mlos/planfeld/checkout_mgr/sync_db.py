@@ -20,6 +20,8 @@ from toolbox.utils import atimer
 from toolbox.access.read_mgr import read_dataset
 from toolbox.access import ReadDBData
 from toolbox.exceptions import InvalidInputError
+from toolbox.dataops import checkout as checkout_checks
+from toolbox.dataops.checks import Report
 from toolbox.mlos.planfeld.checkout_mgr.tools import enrich_admin_codes, get_updated_records
 from toolbox.mlos.validation.review.run_validate import run_settlements_qc
 from toolbox.mlos.planfeld.checkout_mgr.prep import validate_settlements_takeoff_points, populate_editors
@@ -484,6 +486,8 @@ class CheckoutSyncResult:
     path: str
     settlements: pd.DataFrame
     summary: dict[str, int | None]
+    # What the data checks found (toolbox/dataops/checkout.py); its warnings go to the response's X-Data-Warning.
+    report: Report | None = None
 
 
 def count_takeoff_points(mlos: pd.DataFrame) -> int | None:
@@ -506,6 +510,11 @@ async def synchronize_checkout_datasets(
     the response that serves it has been sent.
     """
 
+    # No rows, no state/LGA/ward name columns, or blank eha_guids would stop the update (or empty the checkout):
+    # refused as bad input (422) with what to fix, before anything is read from the database.
+    report = checkout_checks.validate_mlos(settlements)
+    mlos_guids = int(settlements[checkout_checks.GUID].nunique())
+
     mlos_settlements = len(settlements)
     unique_code: str | None = detect_unique_admin_field(settlements)
     if not unique_code:
@@ -524,6 +533,7 @@ async def synchronize_checkout_datasets(
     ward_boundary = ReadDBData('wards', True).read_data({'statename': states})
     enriched_settlements: pd.DataFrame = enrich_admin_codes(settlement_qc_ed, ward_boundary)
     db_settlement = await checkout_datasets.settlements_data
+    checkout_checks.compare_with_checkout(report, settlements, db_settlement)
     updated_mlos = validate_settlements_takeoff_points(db_settlement, enriched_settlements)
     if 'indicator' in updated_mlos.columns and pd.notna(updated_mlos['indicator']).any() and new_takeoff_points.empty:
         raise InvalidInputError(
@@ -540,20 +550,18 @@ async def synchronize_checkout_datasets(
         checkout=checkout_datasets, updated_db_data=updated_db_data, new_records=new_records,
         drop_ids=drop_uuids, background_tasks=background_tasks, with_totals=True)
 
-    return CheckoutSyncResult(
-        path=path,
-        settlements=updated_db_data,
-        summary={
-            'updated': len(changed_records),
-            'added': counts['inserted'],
-            'removed': counts['deleted'],
-            'settlements_mlos': mlos_settlements,
-            'settlements_checkout': len(db_settlement),
-            'settlements_after': counts.get('settlements_after'),
-            'takeoff_mlos': count_takeoff_points(updated_mlos),
-            'takeoff_checkout': counts.get('takeoff_checkout'),
-        }
-    )
+    summary = {
+        'updated': len(changed_records),
+        'added': counts['inserted'],
+        'removed': counts['deleted'],
+        'settlements_mlos': mlos_settlements,
+        'settlements_checkout': len(db_settlement),
+        'settlements_after': counts.get('settlements_after'),
+        'takeoff_mlos': count_takeoff_points(updated_mlos),
+        'takeoff_checkout': counts.get('takeoff_checkout'),
+    }
+    checkout_checks.check_output(report, summary, updated_db_data, mlos_guids)
+    return CheckoutSyncResult(path=path, settlements=updated_db_data, summary=summary, report=report)
 
 
 

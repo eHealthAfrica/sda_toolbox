@@ -14,10 +14,13 @@ from toolbox.campaign.campaign_tools import (
 
 def prepare_dip_data(dip_data: pd.DataFrame, campaign_day: int) -> pd.DataFrame:
     # dip_data.drop(columns=['Prev_Coverage', 'visitation', 'is_cumm'], errors='ignore', inplace=True)
-    if 'Coverage' not in dip_data.columns:
-        dip_data['Prev_Coverage'] = 0
-    else:
-        dip_data.rename(columns={'Coverage': 'Prev_Coverage'}, errors='ignore', inplace=True)
+    preexisting_cols = ['Coverage', 'Weighted Coverage']
+    for col in preexisting_cols:
+        if col not in dip_data.columns:
+            dip_data[f'Prev_{col}'] = 0
+
+        else:
+            dip_data.rename(columns={col: f'Prev_{col}'}, errors='ignore', inplace=True)
 
     return dip_data
 
@@ -44,8 +47,9 @@ def update_dip_data(campaign_datasets: CampaignDatasets, summary_data: pd.DataFr
     updated_dip_data[day_col] = updated_dip_data.apply(update_day_visitation, args=(analysis_day, day_col), axis=1)
 
     updated_dip_data['time_spent_mins'] = updated_dip_data['track_count']
-    # updated_dip_data[['Coverage', 'Prev_Coverage']].replace({0: np.nan}, inplace=True)
-    updated_dip_data['Coverage'] = updated_dip_data.apply(final_coverage_update, axis=1)
+    updated_dip_data['Coverage'] = updated_dip_data.apply(final_coverage_update, args=('Coverage',), axis=1)
+    updated_dip_data['Weighted Coverage'] = updated_dip_data.apply(final_coverage_update, args=('Weighted Coverage',), axis=1)
+
     updated_dip_data.loc[updated_dip_data[
         f'day_{analysis_day}_cumm'].isna(), [f'day_{analysis_day}_cumm']]='Not Yet Visited'
     updated_dip_data = manage_mop_up(campaign_datasets.campaign_day, updated_dip_data)
