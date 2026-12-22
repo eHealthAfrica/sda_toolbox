@@ -166,5 +166,27 @@ class Headers(unittest.TestCase):
             self.assertNotIn('\n', value)
 
 
+class StandardizesTheColumnsItWasGiven(unittest.TestCase):
+    """standardize_admin_names works on the columns the route matched and checked (find_admin_columns), not on a
+    fresh search of its own, which can find other columns or none at all."""
+
+    def setUp(self):
+        try:
+            from toolbox.mlos import admin_boundary  # pulls in the database layer: skipped where that is absent
+        except ImportError as exc:
+            self.skipTest(f'toolbox.mlos.admin_boundary is not importable here: {exc}')
+        self.admin_boundary = admin_boundary
+
+    def test_names_are_matched_in_the_given_columns(self):
+        data = pd.DataFrame({'Region': ['Bauchi', 'Bauchi'], 'District': ['Alkalari', 'Gamawa'],
+                             'Area': ['Gwaram', 'Kafin Romi']})
+        boundary = pd.DataFrame({'statename': ['Bauchi', 'Bauchi'], 'lganame': ['Alkaleri', 'Gamawa'],
+                                 'wardname': ['Gwaram', 'Kafin Romi']})
+        columns = {'state': 'Region', 'lga': 'District', 'ward': 'Area', 'settlement': None}
+        out = self.admin_boundary.standardize_admin_names(data, columns, boundary)
+        self.assertEqual(list(out['District']), ['Alkaleri', 'Gamawa'])     # the misspelt LGA takes the boundary's name
+        self.assertEqual(list(data['District']), ['Alkalari', 'Gamawa'])    # the upload itself is left as it was
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -50,17 +50,36 @@ def standardize_admin_names(
         data: pd.DataFrame, columns: dict[str, Optional[str]], boundary: pd.DataFrame) -> pd.DataFrame:
     """A standardized copy of the file (the upload itself is left as it was, so its names can still be counted)."""
     logging.info('Standardizing MLoS admin names to the ward boundary')
-    # admin = AdminColumns(
-    #     state=columns['state'], lga=columns['lga'], ward=columns['ward'], settlement=columns['settlement'])
-    admin = AdminColumns.create_by_search(data)
+    admin = AdminColumns(
+        state=columns['state'], lga=columns['lga'], ward=columns['ward'], settlement=columns['settlement'])
     return standardize_admin_records_to_boundary(data.copy(), admin, boundary)
 
 
 if __name__ == '__main__':
+    # Try the standardizer on one state of a master list, outside the API:
+    #   python -m toolbox.mlos.admin_boundary <mlos file> <state> [<output.csv>]
+    # The columns are matched the way POST /qc/standardize/admin matches them. Reads the ward boundary from the
+    # database in .env.
     import asyncio
+    import sys
+
     from toolbox.access.read_mgr import read_dataset
-    state = 'Bauchi'
-    boundary = read_boundary([state])
-    df = asyncio.run(read_dataset(r"C:\Users\enyinnaya.nwaiwu\Downloads\Tentative MLoS v13.2.xlsx"))
-    state_df = df.loc[df['state_name'].str.lower()==state.lower()]
-    standardize_admin_names(state_df, ['x', 'y'], boundary)
+    from toolbox.dataops.mlos_admin_standardize import find_admin_columns
+
+    if len(sys.argv) not in (3, 4):
+        sys.exit('usage: python -m toolbox.mlos.admin_boundary <mlos file> <state> [<output.csv>]')
+    path, state = sys.argv[1], sys.argv[2]
+    df = asyncio.run(read_dataset(path))
+    columns = find_admin_columns(df)
+    missing = [level for level in ('state', 'lga', 'ward') if not columns[level]]
+    if missing:
+        sys.exit(f"No {', '.join(missing)} column found in {path}")
+    state_df = df.loc[df[columns['state']].astype(str).str.strip().str.lower() == state.strip().lower()]
+    if state_df.empty:
+        sys.exit(f'No rows for the state {state!r} in {path}')
+    result = standardize_admin_names(state_df, columns, read_boundary([state.strip().title()]))
+    if len(sys.argv) == 4:
+        result.to_csv(sys.argv[3], index=False)
+        print(f'{len(result):,} rows written to {sys.argv[3]}')
+    else:
+        print(result[[columns[level] for level in ('state', 'lga', 'ward')]].drop_duplicates().to_string(index=False))
