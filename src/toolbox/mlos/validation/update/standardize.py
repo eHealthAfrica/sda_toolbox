@@ -72,13 +72,14 @@ def compare_admin_data_ii(record_admin:str, admin_names: list, cutoff: int=80) -
     many times faster), or `record_admin` itself when none scores `cutoff` or more.
 
     A numbered name only ever matches the same number: Kafin Romi II matches Kafin Romi 2, never Kafin Romi 1 or 3,
-    which otherwise score the same as each other (the numbers are a small part of the text). A name with a number
-    can still match one without (and the other way round) on the score alone."""
+    which otherwise score the same as each other (the numbers are a small part of the text). A name without a number
+    never matches a numbered one (Udubo is not Udubo II). A numbered name can still match one without a number, on
+    the score alone."""
     query, number = _match_key(record_admin)
     candidates = {}
     for name in admin_names:
         key, their_number = _match_key(name)
-        if number is None or their_number is None or their_number == number:
+        if their_number is None or their_number == number:
             candidates[name] = key
     match = rf_process.extractOne(query, candidates, scorer=rf_fuzz.WRatio, processor=None, score_cutoff=cutoff)
 

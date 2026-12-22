@@ -259,6 +259,11 @@ class NumberedNames(unittest.TestCase):
         self.assertEqual(self.match('Kafin Romi 4'), 'Kafin Romi 4')
         self.assertEqual(self.match('Udubo 1'), 'Udubo 1')
 
+    def test_a_name_without_a_number_never_takes_one(self):
+        self.assertEqual(self.match('Udubo'), 'Udubo')                 # not Udubo II, the only Udubo there is
+        self.assertEqual(self.match('Kafin Romi'), 'Kafin Romi')       # not one of Kafin Romi 1, 2 or 3
+        self.assertEqual(self.match('Gwalee'), 'Gwale')                # unnumbered to unnumbered still matches
+
     def test_letters_and_plain_names_match_as_before(self):
         self.assertEqual(self.match('Ward C'), 'Ward C')               # C and D are letters, not 100 and 500
         self.assertEqual(self.match('Ward D'), 'Ward D')
