@@ -21,8 +21,8 @@
 #     live app, and the other way round.
 #
 # User accounts are separate too: the sandbox keeps its own, in auth.sqlite3 on its volume. The first
-# administrator is created from ADMIN_USERNAME and ADMIN_PASSWORD below the first time the sandbox starts, and
-# further people are added on the sandbox's own Users page. A live login does not work here, and the other way round.
+# administrator is created from SANDBOX_ADMIN_USERNAME and SANDBOX_ADMIN_PASSWORD in the root .env the first
+# time the sandbox starts, and further people are added on the sandbox's own Users page. A live login does not work here, and the other way round.
 # To make the sandbox read the live `users` table instead, remove AUTH_BACKEND below.
 #
 # What is shared unless you change it:
@@ -65,10 +65,13 @@ services:
       ASANA_TOKEN: ""
       CANARY_TOKEN: ""
       CORS_ALLOW_ORIGINS: "http://localhost:3001,http://127.0.0.1:3001"
-      # The first administrator is created on the live app, never here.
-      ADMIN_USERNAME: "tester"
+      # The sandbox's first administrator, created the first time it starts with no accounts. Set
+      # SANDBOX_ADMIN_USERNAME and SANDBOX_ADMIN_PASSWORD in the root .env (never committed); the live app's own
+      # ADMIN_* settings are never used here. Left empty, no administrator is created. The password must be changed
+      # at first sign-in; remove SANDBOX_ADMIN_PASSWORD from .env once it has been.
+      ADMIN_USERNAME: ${SANDBOX_ADMIN_USERNAME:-}
       ADMIN_EMAIL: ""
-      ADMIN_PASSWORD: "testeradmin"
+      ADMIN_PASSWORD: ${SANDBOX_ADMIN_PASSWORD:-}
     ports:
       - "8001:8000"
     volumes:
