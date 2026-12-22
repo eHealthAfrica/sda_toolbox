@@ -24,6 +24,15 @@ from toolbox.exceptions import FileNotFound, NotSupportedError, NoRecordsFound
 
 warnings.filterwarnings(action='ignore')
 
+# How ReadDBData.read_by_geometry compares a row's geometry ({column}) with one of the query's points (p.geom).
+# ST_Intersects and ST_Within take two geometries; only ST_DWithin takes a distance.
+POINT_RELATIONSHIPS = {
+    'dwithin': 'ST_DWithin({column}, p.geom, {{distance}})',
+    'intersects': 'ST_Intersects({column}, p.geom)',
+    'within': 'ST_Within(p.geom, {column})',
+}
+DWITHIN_DEGREES = 0.0018000180001800019   # about 200 m, for a table in EPSG:4326
+
 class SpatialHandler:
     def __init__(self, file_path: UploadFile | str):
         self.file_path = file_path
@@ -208,7 +217,26 @@ class ReadDBData(Reader):
         finally:
             self.engine.dispose()
 
-    def read_by_geometry(self, relationship: Literal['dwithin', 'intersects', 'within'], geometries: list)-> gpd.GeoDataFrame:
+    def read_by_geometry(self, relationship: Literal['dwithin', 'intersects', 'within'], geometries: list,
+                         distance: float = DWITHIN_DEGREES) -> gpd.GeoDataFrame:
+        """The rows whose geometry relates to any of the given points (WKT, longitude/latitude, EPSG:4326):
+
+          dwithin     within `distance` of a point, in the table's units (degrees for a 4326 table; the default is
+                      about 200 m)
+          intersects  touching or covering a point
+          within      the point lies within the row's geometry (a polygon containing it). The points are the
+                      subject, because nothing but a point can lie within a point.
+        """
+        if relationship not in POINT_RELATIONSHIPS:
+            raise ValueError(f"relationship must be one of {', '.join(POINT_RELATIONSHIPS)}, not {relationship!r}")
+        if not geometries:
+            return gpd.GeoDataFrame(geometry=[], crs=4326)
+        predicate = POINT_RELATIONSHIPS[relationship].format(column=f't.{self.geo_col}')
+        if relationship == 'dwithin':
+            distance = float(distance)
+            if not distance >= 0:          # also refuses NaN
+                raise ValueError(f'distance must be a number of at least 0, not {distance!r}')
+            predicate = predicate.format(distance=repr(distance))
 
         point_query = build_spatial_query(geometries)
         spatial_query = f"""
@@ -217,7 +245,7 @@ class ReadDBData(Reader):
             SELECT DISTINCT t.*
             FROM {self.db_table} t
             JOIN pts p
-              ON ST_{relationship}(t.{self.geo_col}, p.geom, 0.0018000180001800019);"""
+              ON {predicate};"""
 
         try:
             with self.engine.connect() as conn:

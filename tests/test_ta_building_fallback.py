@@ -89,5 +89,47 @@ class DatabaseBuildings(unittest.TestCase):
         self.assertIn('ST_MakePoint(-1.5e-05, 9)', query)
 
 
+class ReadByGeometry(unittest.TestCase):
+    """The SQL ReadDBData.read_by_geometry sends for each relationship. No database: read_postgis is replaced."""
+
+    def setUp(self):
+        from toolbox.access.read import readers
+
+        self.readers = readers
+        reader = object.__new__(readers.ReadDBData)
+        reader.db_table = 'obuildings_fp'
+        reader.engine = mock.MagicMock()
+        reader.__dict__['geo_col'] = 'geom'          # the cached_property, without asking the database
+        self.reader = reader
+
+    def sql(self, relationship, points=('POINT (7.1 12.3)',), **kwargs):
+        with mock.patch.object(self.readers.gpd, 'read_postgis',
+                               return_value=gpd.GeoDataFrame(geometry=[], crs=4326)) as read:
+            self.reader.read_by_geometry(relationship, list(points), **kwargs)
+        return ' '.join(read.call_args.kwargs['sql'].split())
+
+    def test_dwithin_takes_the_distance(self):
+        self.assertIn('ON ST_DWithin(t.geom, p.geom, 0.0018000180001800019);', self.sql('dwithin'))
+        self.assertIn('ON ST_DWithin(t.geom, p.geom, 0.0005);', self.sql('dwithin', distance=0.0005))
+
+    def test_intersects_and_within_take_two_geometries(self):
+        self.assertIn('ON ST_Intersects(t.geom, p.geom);', self.sql('intersects'))
+        # The point lies within the row's geometry: nothing but a point can lie within a point.
+        self.assertIn('ON ST_Within(p.geom, t.geom);', self.sql('within'))
+
+    def test_bad_input_is_refused_before_any_sql(self):
+        with mock.patch.object(self.readers.gpd, 'read_postgis') as read:
+            for relationship, distance in (('touches', 0.1), ('ST_Intersects(t.geom, p.geom); DROP', 0.1),
+                                           ('dwithin', -1), ('dwithin', float('nan'))):
+                with self.assertRaises(ValueError, msg=relationship):
+                    self.reader.read_by_geometry(relationship, ['POINT (7 12)'], distance=distance)
+            read.assert_not_called()
+
+    def test_no_points_reads_nothing(self):
+        with mock.patch.object(self.readers.gpd, 'read_postgis') as read:
+            self.assertTrue(self.reader.read_by_geometry('within', []).empty)
+            read.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()
