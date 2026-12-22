@@ -12,6 +12,7 @@ the live database. They do not read .env.
 Run this file on its own when the JOBS_PG_TEST_* settings are present: the Postgres classes change the process's
 job-tracker settings, so tests.test_reliability and the other SQLite suites need a separate run.
 """
+from datetime import datetime, timedelta, timezone
 import os
 import tempfile
 import threading
@@ -106,7 +107,7 @@ class BackendChoice(unittest.TestCase):
 
 @unittest.skipUnless(_test_database(), 'set JOBS_PG_TEST_HOST/PORT/DB/USER/PASSWORD to a throwaway database')
 class PostgresCase(unittest.TestCase):
-    TABLES = 'jobs, incidents, alerts_sent, uuid_reserve'
+    TABLES = 'jobs, incidents, alerts_sent, uuid_reserve, job_instances'
 
     def setUp(self):
         self._old = {k: os.environ.get(k) for k in ENV_KEYS}
@@ -116,8 +117,18 @@ class PostgresCase(unittest.TestCase):
             os.environ[key] = value
         os.environ['JOBS_BACKEND'] = 'postgres'
         self.addCleanup(self._restore)
+        # The tests call the heartbeat and the sweep themselves; no background thread.
+        beat = mock.patch.object(store, 'HEARTBEAT_SECONDS', 0)
+        beat.start()
+        self.addCleanup(beat.stop)
+        # Alerts are delivered inline: one queued on the worker thread by an earlier test would otherwise be sent
+        # later, to the webhook a later test sets up.
+        inline = mock.patch.object(alerts, 'RUN_INLINE', True)
+        inline.start()
+        self.addCleanup(inline.stop)
         pg.reset_cache()
         store._pg_ready = False
+        store._instance_registered = False
         self._sql(f'DROP TABLE IF EXISTS {self.TABLES}')
 
     def _restore(self):
@@ -203,21 +214,85 @@ class PostgresJobs(PostgresCase):
             store.patch_incident(sandbox_incident, {'status': 'acknowledged'})
         self.assertEqual(caught.exception.status_code, 404)
 
-    def test_the_restart_sweep_only_touches_this_app_and_older_jobs(self):
-        # Jobs a previous process left behind: they started before this one did.
+    def _status(self):
+        return {r[0]: (r[1], r[2]) for r in self._sql('SELECT id, status, error_category FROM jobs')}
+
+    def _other_instance(self, instance, last_seen):
+        """A job started by another copy of the app, whose heartbeat was last seen at `last_seen` (None: no row)."""
+        job = store.start_job('tool_a', 'Tool A', 'POST', '/a', None)
+        self._sql('UPDATE jobs SET instance_id = %s WHERE id = %s', (instance, job))
+        if last_seen:
+            self._sql('INSERT INTO job_instances (id, env, started_at, last_seen) VALUES (%s, %s, %s, %s)',
+                      (instance, 'live', last_seen, last_seen))
+        return job
+
+    def test_jobs_are_stamped_with_this_process_and_it_beats(self):
+        job = store.start_job('tool_a', 'Tool A', 'POST', '/a', None)
+        self.assertEqual(self._sql('SELECT instance_id FROM jobs WHERE id = %s', (job,))[0][0], store.INSTANCE_ID)
+        self.assertEqual(self._sql('SELECT env FROM job_instances WHERE id = %s', (store.INSTANCE_ID,)), [('live',)])
+
+    def test_the_restart_sweep_takes_older_jobs_from_before_instance_tracking(self):
+        # Jobs a previous version left behind (no instance id) that started before this process did.
         old_live = store.start_job('tool_a', 'Tool A', 'POST', '/a', None)
         os.environ['APP_ENV'] = 'sandbox'
         sandbox = store.start_job('tool_a', 'Tool A', 'POST', '/a', None)
         os.environ['APP_ENV'] = 'live'
-        self._sql('UPDATE jobs SET started_at = %s WHERE id IN (%s, %s)', ('2000-01-01T00:00:00+00:00', old_live, sandbox))
-        # A job a newer instance started after this process did must be left alone.
+        self._sql('UPDATE jobs SET started_at = %s, instance_id = NULL WHERE id IN (%s, %s)',
+                  ('2000-01-01T00:00:00+00:00', old_live, sandbox))
         newer = store.start_job('tool_a', 'Tool A', 'POST', '/a', None)
-        self._sql('UPDATE jobs SET started_at = %s WHERE id = %s', ('2999-01-01T00:00:00+00:00', newer))
-        store._reconcile_stale_active_jobs()
-        status = {r[0]: (r[1], r[2]) for r in self._sql('SELECT id, status, error_category FROM jobs')}
+        self._sql('UPDATE jobs SET started_at = %s, instance_id = NULL WHERE id = %s', ('2999-01-01T00:00:00+00:00', newer))
+        store._reconcile_stale_active_jobs(startup=True)
+        status = self._status()
         self.assertEqual(status[old_live], ('failed', 'interrupted'))
         self.assertEqual(status[sandbox][0], 'active')
         self.assertEqual(status[newer][0], 'active')
+
+    def test_a_running_copy_keeps_its_jobs_through_another_copys_start(self):
+        fresh = datetime.now(timezone.utc).isoformat()
+        theirs = self._other_instance('other-replica', fresh)
+        self._sql('UPDATE jobs SET started_at = %s WHERE id = %s', ('2000-01-01T00:00:00+00:00', theirs))  # long run
+        mine = store.start_job('tool_a', 'Tool A', 'POST', '/a', None)
+        store._reconcile_stale_active_jobs(startup=True)
+        store._reconcile_stale_active_jobs(startup=False)
+        status = self._status()
+        self.assertEqual(status[theirs][0], 'active')
+        self.assertEqual(status[mine][0], 'active')
+
+    def test_the_jobs_of_a_copy_that_stopped_beating_are_swept_by_the_survivors(self):
+        stale = (datetime.now(timezone.utc) - timedelta(seconds=store.INSTANCE_STALE_SECONDS + 60)).isoformat()
+        crashed = self._other_instance('crashed-replica', stale)
+        no_row = self._other_instance('never-beat', None)
+        mine = store.start_job('tool_a', 'Tool A', 'POST', '/a', None)
+        store._reconcile_stale_active_jobs(startup=False)          # a heartbeat's sweep, not a restart
+        status = self._status()
+        self.assertEqual(status[crashed], ('failed', 'interrupted'))
+        self.assertEqual(status[no_row], ('failed', 'interrupted'))
+        self.assertEqual(status[mine][0], 'active')
+        self.assertEqual(store.get_incidents(), [])                 # interrupted runs open no incident
+
+    def test_a_clean_shutdown_hands_its_jobs_over_at_once(self):
+        store.start_job('tool_a', 'Tool A', 'POST', '/a', None)
+        with mock.patch.object(store, '_heartbeat_stop'):
+            store._sign_off()
+        self.assertEqual(self._sql('SELECT id FROM job_instances WHERE id = %s', (store.INSTANCE_ID,)), [])
+
+    def test_a_job_swept_by_mistake_still_ends_with_its_result(self):
+        stale = (datetime.now(timezone.utc) - timedelta(seconds=store.INSTANCE_STALE_SECONDS + 60)).isoformat()
+        job = self._other_instance('slow-replica', stale)
+        store._reconcile_stale_active_jobs(startup=False)
+        store.finish_job(job, 'completed', 200)
+        self.assertEqual(self._status()[job], ('completed', None))
+
+    def test_without_instance_tracking_the_old_rule_applies(self):
+        store.get_summary()                                          # tables made
+        with mock.patch.object(store, '_instances_supported', False):
+            job = store.start_job('tool_a', 'Tool A', 'POST', '/a', None)
+            self.assertIsNone(self._sql('SELECT instance_id FROM jobs WHERE id = %s', (job,))[0][0])
+            self._sql('UPDATE jobs SET started_at = %s WHERE id = %s', ('2000-01-01T00:00:00+00:00', job))
+            store._reconcile_stale_active_jobs(startup=False)
+            self.assertEqual(self._status()[job][0], 'active')       # only a restart uses the old rule
+            store._reconcile_stale_active_jobs(startup=True)
+            self.assertEqual(self._status()[job], ('failed', 'interrupted'))
 
 
 class PostgresIncidents(PostgresCase):

@@ -1,3 +1,4 @@
+import atexit
 import logging
 import os
 import sqlite3
@@ -5,7 +6,7 @@ import tempfile
 import threading
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from toolbox.utils import workspace
@@ -197,6 +198,28 @@ connect = _connect
 
 _PROCESS_STARTED = datetime.now(timezone.utc).isoformat()
 
+# Several copies of the app can share one Postgres history (two replicas, or the old and the new one during a
+# redeploy). Each process stamps the jobs it starts with its own id and keeps a heartbeat row in `job_instances`;
+# a job left 'active' is only swept as interrupted once the process that started it has stopped beating (or shut
+# down). The sweep runs at start-up and on every heartbeat, so a crashed replica's jobs are cleaned up by the ones
+# still running without waiting for a restart. SQLite needs none of this: one process owns the file.
+INSTANCE_ID = uuid.uuid4().hex
+
+
+def _seconds(name: str, default: float, minimum: float) -> float:
+    try:
+        return max(minimum, float(os.environ.get(name, '') or default))
+    except ValueError:
+        return default
+
+
+# How often a process beats, and how long without a beat before its active jobs count as abandoned. The gap is
+# wide on purpose: a beat delayed by a busy server or a short database outage must not end someone's run. A run
+# that was swept by mistake still ends with its real outcome, because finish_job overwrites the row.
+HEARTBEAT_SECONDS = _seconds('JOBS_HEARTBEAT_SECONDS', 30, 0)        # 0 = no background beat (tests)
+INSTANCE_STALE_SECONDS = _seconds('JOBS_INSTANCE_STALE_SECONDS', 300, 60)
+INSTANCE_RETENTION_DAYS = 7
+
 
 def _migrate(conn: sqlite3.Connection) -> None:
     existing = {row[1] for row in conn.execute('PRAGMA table_info(jobs)')}
@@ -252,7 +275,7 @@ _PG_STATEMENTS = (
         status TEXT NOT NULL, status_code INTEGER, client_host TEXT, started_at TEXT NOT NULL, ended_at TEXT,
         duration_ms INTEGER, error TEXT, error_category TEXT, error_type TEXT, error_detail TEXT,
         traceback_hash TEXT, stage TEXT, source TEXT NOT NULL DEFAULT 'user', input_bytes BIGINT,
-        data_warning TEXT, client_job_id TEXT, username TEXT, env TEXT NOT NULL DEFAULT 'live')""",
+        data_warning TEXT, client_job_id TEXT, username TEXT, env TEXT NOT NULL DEFAULT 'live', instance_id TEXT)""",
     """CREATE TABLE IF NOT EXISTS incidents (
         id TEXT PRIMARY KEY, tool TEXT NOT NULL, title TEXT NOT NULL, severity TEXT NOT NULL DEFAULT 'sev3',
         status TEXT NOT NULL DEFAULT 'open', error_category TEXT, traceback_hash TEXT, opened_at TEXT NOT NULL,
@@ -272,7 +295,12 @@ _PG_STATEMENTS = (
     'CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status)',
     'CREATE INDEX IF NOT EXISTS idx_incidents_env_status ON incidents(env, status)',
     'CREATE INDEX IF NOT EXISTS idx_alerts_sent_lookup ON alerts_sent(rule, tool, key, sent_at)',
+    """CREATE TABLE IF NOT EXISTS job_instances (
+        id TEXT PRIMARY KEY, env TEXT NOT NULL DEFAULT 'live', started_at TEXT NOT NULL, last_seen TEXT NOT NULL)""",
+    'ALTER TABLE jobs ADD COLUMN IF NOT EXISTS instance_id TEXT',
+    "CREATE INDEX IF NOT EXISTS idx_jobs_active_instance ON jobs(env, instance_id) WHERE status = 'active'",
 )
+_PG_TABLES = _ENV_TABLES + ('job_instances',)
 
 _pg_ready = False
 _pg_lock = threading.RLock()
@@ -287,12 +315,100 @@ def _ensure_postgres() -> None:
     with _pg_lock:
         if _pg_ready:
             return
-        pg.ensure_tables(_ENV_TABLES, _PG_STATEMENTS, 'job tracker')
+        pg.ensure_tables(_PG_TABLES, _PG_STATEMENTS, 'job tracker')
+        _check_instance_support()
         _pg_ready = True
+        _heartbeat()
+        try:
+            _reconcile_stale_active_jobs(startup=True)
+        except Exception:
+            logger.exception('job tracker: could not sweep the jobs left active by the last run')
+        _start_heartbeat_thread()
+
+
+# Whether the database has what instance tracking needs (`jobs.instance_id` and `job_instances`). A database whose
+# tables an administrator made from an older scripts/jobs_postgres.sql, for a user who may not ALTER them, lacks
+# them: the app then works as before, and the restart sweep falls back to "started before this process".
+_instances_supported = False
+# Set once this process's heartbeat row is written. Jobs are stamped with INSTANCE_ID only from then on: a stamped
+# job whose instance has no fresh row is fair game for the other instances' sweep.
+_instance_registered = False
+_heartbeat_thread: Optional[threading.Thread] = None
+_heartbeat_stop = threading.Event()
+
+
+def _check_instance_support() -> None:
+    global _instances_supported
+    with pg.connect() as conn:
+        column = conn.execute(
+            "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() "
+            "AND table_name = 'jobs' AND column_name = 'instance_id'").fetchone()
+        if column is None:
+            try:
+                conn.execute('ALTER TABLE jobs ADD COLUMN IF NOT EXISTS instance_id TEXT')
+                column = (1,)
+            except Exception as exc:
+                logger.warning('job tracker: cannot add jobs.instance_id (%s); a restart sweeps every older active '
+                               'job, including those of another running copy of the app',
+                               (str(exc).strip().splitlines() or [''])[0])
+    if column is None:
+        _instances_supported = False
+        return
+    with pg.connect() as conn:
+        table = conn.execute("SELECT to_regclass('job_instances')").fetchone()[0]
+    _instances_supported = table is not None
+
+
+def _heartbeat() -> None:
+    """Say this process is alive. Best effort: a missed beat only matters after INSTANCE_STALE_SECONDS."""
+    global _instance_registered
+    if not _instances_supported:
+        return
+    now = datetime.now(timezone.utc)
+    try:
+        with pg.connect() as conn:
+            conn.execute(
+                'INSERT INTO job_instances (id, env, started_at, last_seen) VALUES (?, ?, ?, ?) '
+                'ON CONFLICT (id) DO UPDATE SET last_seen = EXCLUDED.last_seen',
+                (INSTANCE_ID, pg.app_env(), _PROCESS_STARTED, now.isoformat()))
+            conn.execute('DELETE FROM job_instances WHERE last_seen < ?',
+                         ((now - timedelta(days=INSTANCE_RETENTION_DAYS)).isoformat(),))
+        _instance_registered = True
+    except Exception as exc:
+        logger.warning('job tracker: heartbeat not recorded: %s', (str(exc).strip().splitlines() or [''])[0])
+
+
+def _heartbeat_loop() -> None:
+    while not _heartbeat_stop.wait(HEARTBEAT_SECONDS):
+        if not pg.use_postgres():
+            continue
+        _heartbeat()
         try:
             _reconcile_stale_active_jobs()
         except Exception:
-            logger.exception('job tracker: could not sweep the jobs left active by the last run')
+            logger.exception('job tracker: could not sweep the jobs of stopped instances')
+
+
+def _start_heartbeat_thread() -> None:
+    global _heartbeat_thread
+    if HEARTBEAT_SECONDS <= 0 or (_heartbeat_thread is not None and _heartbeat_thread.is_alive()):
+        return
+    _heartbeat_thread = threading.Thread(target=_heartbeat_loop, name='job-tracker-heartbeat', daemon=True)
+    _heartbeat_thread.start()
+
+
+@atexit.register
+def _sign_off() -> None:
+    """On a clean shutdown, drop this process's heartbeat row so the other instances sweep anything it left active
+    at once instead of after INSTANCE_STALE_SECONDS."""
+    _heartbeat_stop.set()
+    if not (_instance_registered and pg.use_postgres()):
+        return
+    try:
+        with pg.connect() as conn:
+            conn.execute('DELETE FROM job_instances WHERE id = ?', (INSTANCE_ID,))
+    except Exception:
+        pass
 
 
 def init_db() -> None:
@@ -307,7 +423,7 @@ def init_db() -> None:
         _migrate(conn)
 
 
-def _reconcile_stale_active_jobs() -> None:
+def _reconcile_stale_active_jobs(startup: bool = True) -> None:
     # Any row still 'active' at process start is, by definition, a request
     # that never got to finish in a process that no longer exists — the only
     # way that happens is the backend restarting (or crashing) mid-request.
@@ -322,20 +438,43 @@ def _reconcile_stale_active_jobs() -> None:
     # does not count against the success rate and opens no incident, because
     # a restart says nothing about whether the tool itself works.
     #
-    # In Postgres the history is shared, so the sweep is limited to this copy of the app (`env`) and to jobs that
-    # started before this process did: a second instance that is already running its own jobs keeps them.
-    now = datetime.now(timezone.utc).isoformat()
-    where, extra = "status = 'active' AND env = ?", [pg.app_env()]
-    if pg.use_postgres():
-        where += ' AND started_at <= ?'
-        extra.append(_PROCESS_STARTED)
-    with _connect() as conn:
-        stale_ids = [row[0] for row in conn.execute(f'SELECT id FROM jobs WHERE {where}', extra)]
-        conn.execute(
-            "UPDATE jobs SET status = 'failed', ended_at = ?, error = ?, error_category = 'interrupted', "
-            f"error_type = 'Interrupted' WHERE {where}",
-            (now, 'interrupted — backend restarted or crashed while this job was running', *extra),
-        )
+    # In Postgres the history is shared by every copy of the app, so the sweep is limited to this copy (`env`)
+    # and to jobs whose own process is gone: one stamped by another instance that has not beaten for
+    # INSTANCE_STALE_SECONDS (or signed off), never this process's own. A job with no instance id comes from a
+    # version of the app before instance tracking (or a database without it); for those the old rule applies, at
+    # start-up only: it started before this process did.
+    now = datetime.now(timezone.utc)
+    error = 'interrupted — backend restarted or crashed while this job was running'
+    if not pg.use_postgres():
+        with _connect() as conn:
+            stale_ids = [row[0] for row in conn.execute("SELECT id FROM jobs WHERE status = 'active' AND env = ?",
+                                                        (pg.app_env(),))]
+            conn.execute(
+                "UPDATE jobs SET status = 'failed', ended_at = ?, error = ?, error_category = 'interrupted', "
+                "error_type = 'Interrupted' WHERE status = 'active' AND env = ?",
+                (now.isoformat(), error, pg.app_env()))
+    else:
+        with _connect() as conn:
+            conditions, params = [], []
+            if startup:
+                conditions.append('(instance_id IS NULL AND started_at <= ?)' if _instances_supported
+                                  else 'started_at <= ?')
+                params.append(_PROCESS_STARTED)
+            if _instances_supported:
+                conditions.append(
+                    '(instance_id IS NOT NULL AND instance_id <> ? AND NOT EXISTS ('
+                    'SELECT 1 FROM job_instances i WHERE i.id = jobs.instance_id AND i.last_seen >= ?))')
+                params += [INSTANCE_ID, (now - timedelta(seconds=INSTANCE_STALE_SECONDS)).isoformat()]
+            if not conditions:
+                return
+            # One statement, so two instances sweeping at once cannot both claim a job (and both file its incident).
+            stale_ids = [row[0] for row in conn.execute(
+                "UPDATE jobs SET status = 'failed', ended_at = ?, error = ?, error_category = 'interrupted', "
+                f"error_type = 'Interrupted' WHERE status = 'active' AND env = ? AND ({' OR '.join(conditions)}) "
+                'RETURNING id',
+                (now.isoformat(), error, pg.app_env(), *params)).fetchall()]
+        if stale_ids:
+            logger.warning('job tracker: %d job(s) left active by a stopped process marked interrupted', len(stale_ids))
     for job_id in stale_ids:
         _update_incidents(job_id)
 
@@ -358,7 +497,7 @@ def _update_incidents(job_id: str) -> None:
 logger.warning('job tracker: history is kept in %s', pg.describe())
 init_db()
 if not pg.use_postgres():
-    _reconcile_stale_active_jobs()
+    _reconcile_stale_active_jobs(startup=True)
 
 
 def start_job(
@@ -374,13 +513,16 @@ def start_job(
 ) -> str:
     job_id = str(uuid.uuid4())
     started_at = datetime.now(timezone.utc).isoformat()
+    columns = ('id, tool, label, method, path, status, client_host, started_at, source, input_bytes, '
+               'client_job_id, username, env')
+    values = [job_id, tool, label, method, path, 'active', client_host, started_at, source, input_bytes, client_job_id,
+              username, pg.app_env()]
     with _connect() as conn:
-        conn.execute(
-            'INSERT INTO jobs (id, tool, label, method, path, status, client_host, started_at, source, input_bytes, '
-            'client_job_id, username, env) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-            (job_id, tool, label, method, path, 'active', client_host, started_at, source, input_bytes, client_job_id,
-             username, pg.app_env()),
-        )
+        # _connect() has made sure of the Postgres tables by now, so these flags are current.
+        if pg.use_postgres() and _instances_supported and _instance_registered:
+            columns += ', instance_id'
+            values.append(INSTANCE_ID)
+        conn.execute(f"INSERT INTO jobs ({columns}) VALUES ({', '.join('?' for _ in values)})", values)
     return job_id
 
 

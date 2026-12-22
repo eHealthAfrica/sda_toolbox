@@ -9,6 +9,7 @@ loses nothing and no volume is needed.
 | `incidents` | one row per open or resolved incident, with owner, notes and resolution |
 | `alerts_sent` | which alerts were sent, so an alert is not repeated after a restart |
 | `uuid_reserve` | the UUIDs the UUID tools have already reported as available |
+| `job_instances` | one row per running app process, refreshed every 30 s, so a copy of the app can tell whose runs are abandoned |
 
 The tables are created when the app starts, if the database user may create tables. Otherwise run
 `create_toolbox_tables.sql` once. Every table has an `env` column ('live' or 'sandbox', from `APP_ENV`), and every
@@ -60,5 +61,10 @@ the sandbox does can reach the live tables for those.
   job record never stops a tool run.
 - The app keeps up to `JOBS_DB_POOL` (default 4) connections. If the database is unreachable at start-up, the app
   still starts and retries until it can create or find the tables.
-- On a restart, jobs left 'active' by the previous process are marked failed ('interrupted'). Only jobs of the
-  same `env` that started before this process are touched, so a second running copy keeps its work.
+- Jobs left 'active' by a process that is gone are marked failed ('interrupted'). Each process stamps the jobs it
+  starts with its own id and refreshes its row in `job_instances` every `JOBS_HEARTBEAT_SECONDS` (30). A job is only
+  swept once its process has not refreshed for `JOBS_INSTANCE_STALE_SECONDS` (300), or shut down cleanly; never a
+  job of a copy that is still running, so two replicas or a rolling redeploy keep each other's work. The sweep runs
+  at start-up and on every heartbeat, so the survivors clean up after a crashed copy. Only the same `env` is
+  touched. Jobs recorded before instance tracking (no instance id) are swept at start-up if they started before
+  this process, as before. A run swept by mistake still ends with its real result: finishing overwrites the row.

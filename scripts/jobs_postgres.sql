@@ -39,8 +39,11 @@ CREATE TABLE IF NOT EXISTS jobs (
     data_warning TEXT,
     client_job_id TEXT,
     username TEXT,
-    env TEXT NOT NULL DEFAULT 'live'
+    env TEXT NOT NULL DEFAULT 'live',
+    instance_id TEXT                            -- the app process that started it (job_instances.id)
 );
+-- For a jobs table made before instance tracking:
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS instance_id TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
 CREATE INDEX IF NOT EXISTS idx_jobs_started_at ON jobs(started_at);
@@ -48,6 +51,7 @@ CREATE INDEX IF NOT EXISTS idx_jobs_tool_started ON jobs(tool, started_at);
 CREATE INDEX IF NOT EXISTS idx_jobs_category ON jobs(error_category);
 CREATE INDEX IF NOT EXISTS idx_jobs_client_job_id ON jobs(client_job_id);
 CREATE INDEX IF NOT EXISTS idx_jobs_env_started ON jobs(env, started_at);
+CREATE INDEX IF NOT EXISTS idx_jobs_active_instance ON jobs(env, instance_id) WHERE status = 'active';
 
 CREATE TABLE IF NOT EXISTS incidents (
     id TEXT PRIMARY KEY,
@@ -93,6 +97,16 @@ CREATE TABLE IF NOT EXISTS uuid_reserve (
     PRIMARY KEY (env, uuid)
 );
 
+-- One row per running app process, refreshed every 30 s. When several copies of the app share this database (two
+-- replicas, or the old and the new one during a redeploy), a job left 'active' is only marked interrupted once the
+-- process that started it has stopped refreshing its row, so one copy's start-up never ends another copy's runs.
+CREATE TABLE IF NOT EXISTS job_instances (
+    id TEXT PRIMARY KEY,
+    env TEXT NOT NULL DEFAULT 'live',
+    started_at TEXT NOT NULL,
+    last_seen TEXT NOT NULL
+);
+
 -- If the app connects as a user that may only read and write (not create), give it what it needs:
---   GRANT SELECT, INSERT, UPDATE, DELETE ON jobs, incidents, alerts_sent, uuid_reserve TO <app_user>;
+--   GRANT SELECT, INSERT, UPDATE, DELETE ON jobs, incidents, alerts_sent, uuid_reserve, job_instances TO <app_user>;
 --   GRANT USAGE, SELECT ON SEQUENCE alerts_sent_id_seq TO <app_user>;
