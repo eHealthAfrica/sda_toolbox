@@ -220,6 +220,10 @@ class TitleCasesTheAdminColumns(unittest.TestCase):
         out = self.standardize_admin(data, self.admin_columns('s', 'l', 'w', None))
         self.assertEqual(out.iloc[0].tolist(), ['Kano', 'Gwale', 'Dausayi'])
 
+    def test_a_closing_roman_numeral_stays_in_capitals(self):
+        data = pd.DataFrame({'s': ['BAUCHI'], 'l': ['GAMAWA'], 'w': ['KAFIN ROMI IV']})
+        self.assertEqual(self.standardize_admin(data, self.admin_columns('s', 'l', 'w'))['w'].tolist(), ['Kafin Romi IV'])
+
     def test_codes_and_blanks_are_kept(self):
         numeric = pd.DataFrame({'s': ['KANO'], 'l': ['GWALE'], 'w': [101]})
         self.assertEqual(self.standardize_admin(numeric, self.admin_columns('s', 'l', 'w'))['w'].tolist(), [101])
@@ -227,6 +231,39 @@ class TitleCasesTheAdminColumns(unittest.TestCase):
         out = self.standardize_admin(mixed, self.admin_columns('s', 'l', 'w'))
         self.assertEqual(out['w'].tolist()[:2], ['Dausayi', 7])
         self.assertTrue(pd.isna(out['w'].iloc[2]) and pd.isna(out['l'].iloc[1]))
+
+
+class NumberedNames(unittest.TestCase):
+    """Ward names that end in a number, written in figures in one place and in Roman numerals in the other. Matched
+    at the ward cutoff (90), with the state and LGA in front, as standardize_admin_records_to_boundary does."""
+
+    WARDS = ['Bauchi*Gamawa*Kafin Romi 1', 'Bauchi*Gamawa*Kafin Romi 2', 'Bauchi*Gamawa*Kafin Romi 3',
+             'Bauchi*Gamawa*Udubo II', 'Bauchi*Gamawa*Ward C', 'Bauchi*Gamawa*Ward D', 'Bauchi*Gamawa*Gwale']
+
+    def setUp(self):
+        try:
+            from toolbox.mlos.validation.update.standardize import compare_admin_data_ii
+        except ImportError as exc:
+            self.skipTest(f'toolbox.mlos is not importable here: {exc}')
+        self.match = lambda ward: compare_admin_data_ii(f'Bauchi*Gamawa*{ward}', self.WARDS, 90).split('*')[-1]
+
+    def test_roman_numerals_and_figures_match_the_same_number(self):
+        for ward, expected in (('Kafin Romi I', 'Kafin Romi 1'), ('Kafin Romi II', 'Kafin Romi 2'),
+                               ('Kafin Romi III', 'Kafin Romi 3'), ('kafin-romi ii', 'Kafin Romi 2'),
+                               ('Kafin Romi 03', 'Kafin Romi 3'), ('Udubo 2', 'Udubo II')):
+            self.assertEqual(self.match(ward), expected, ward)
+
+    def test_a_number_the_boundary_does_not_have_is_left_as_it_is(self):
+        # Kafin Romi 1, 2 and 3 all score the same against these; without the rule the first one listed won.
+        self.assertEqual(self.match('Kafin Romi IV'), 'Kafin Romi IV')
+        self.assertEqual(self.match('Kafin Romi 4'), 'Kafin Romi 4')
+        self.assertEqual(self.match('Udubo 1'), 'Udubo 1')
+
+    def test_letters_and_plain_names_match_as_before(self):
+        self.assertEqual(self.match('Ward C'), 'Ward C')               # C and D are letters, not 100 and 500
+        self.assertEqual(self.match('Ward D'), 'Ward D')
+        self.assertEqual(self.match('Gwalee'), 'Gwale')
+        self.assertEqual(self.match('Kafn Romi 2'), 'Kafin Romi 2')
 
 
 if __name__ == '__main__':

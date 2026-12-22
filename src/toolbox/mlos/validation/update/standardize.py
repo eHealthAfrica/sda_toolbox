@@ -1,4 +1,6 @@
 import logging
+import re
+from functools import lru_cache
 from typing import Any
 
 import pandas as pd
@@ -31,18 +33,59 @@ def compare_admin_data(row: pd.Series, admin_col: str, admin_names: list) -> str
     return match[0][0]
 
 
+# A Roman numeral of I, V and X only (1 to 39). L, C, D and M are left out: a ward lettered C or D is a letter.
+_ROMAN = re.compile(r'(?=[ivx]+$)x{0,3}(ix|iv|v?i{0,3})')
+_ROMAN_VALUES = {'i': 1, 'v': 5, 'x': 10}
+
+
+def _roman_value(numeral: str) -> int:
+    total = 0
+    for here, after in zip(numeral, numeral[1:] + ' '):
+        value = _ROMAN_VALUES[here]
+        total += -value if after != ' ' and _ROMAN_VALUES[after] > value else value
+    return total
+
+
+@lru_cache(maxsize=200_000)
+def _match_key(name: Any) -> tuple[str, str | None]:
+    """The text an admin name is matched on, and the number it ends with (None when it ends in none).
+
+    'Bauchi*Gamawa*Kafin Romi II' -> ('bauchi gamawa kafin romi 2', '2'): lower case and punctuation stripped as
+    rapidfuzz's default_process does, and the last word of each '*' part read as a number when it is one, written
+    in figures or in Roman numerals, so 'II', '2' and '02' compare as the same."""
+    words = []
+    for part in str(name).split('*'):
+        part_words = rf_utils.default_process(part).split()
+        if part_words:
+            last = part_words[-1]
+            if last.isdigit():
+                part_words[-1] = str(int(last))
+            elif _ROMAN.fullmatch(last):
+                part_words[-1] = str(_roman_value(last))
+        words.extend(part_words)
+    number = words[-1] if words and words[-1].isdigit() else None
+    return ' '.join(words), number
+
+
 def compare_admin_data_ii(record_admin:str, admin_names: list, cutoff: int=80) -> str:
-    # rapidfuzz with fuzzywuzzy's defaults (WRatio on lower-cased, punctuation-stripped text): the same choice as
-    # fuzzywuzzy's extractBests(limit=1), many times faster.
-    match = rf_process.extractOne(
-        query=record_admin, choices=admin_names, scorer=rf_fuzz.WRatio,
-        processor=rf_utils.default_process, score_cutoff=cutoff
-    )
+    """The closest of `admin_names` to `record_admin` (WRatio, as fuzzywuzzy's extractBests(limit=1) scored it,
+    many times faster), or `record_admin` itself when none scores `cutoff` or more.
+
+    A numbered name only ever matches the same number: Kafin Romi II matches Kafin Romi 2, never Kafin Romi 1 or 3,
+    which otherwise score the same as each other (the numbers are a small part of the text). A name with a number
+    can still match one without (and the other way round) on the score alone."""
+    query, number = _match_key(record_admin)
+    candidates = {}
+    for name in admin_names:
+        key, their_number = _match_key(name)
+        if number is None or their_number is None or their_number == number:
+            candidates[name] = key
+    match = rf_process.extractOne(query, candidates, scorer=rf_fuzz.WRatio, processor=None, score_cutoff=cutoff)
 
     if not match:
         return record_admin
 
-    return match[0]
+    return match[2]
 
 
 def standardize_admin_records(dataset: pd.DataFrame, purpose: Policy):
@@ -83,8 +126,15 @@ def standardize_admin_records(dataset: pd.DataFrame, purpose: Policy):
 
 
 def _title_admin_name(value: Any) -> Any:
-    """'KAFIN_ROMI' -> 'Kafin-Romi'. Anything that is not text (a blank, a numeric code) is kept as it is."""
-    return value.title().replace('_', '-') if isinstance(value, str) else value
+    """'KAFIN_ROMI' -> 'Kafin-Romi', 'GWALE II' -> 'Gwale II' (a closing Roman numeral stays in capitals, as the
+    boundary writes it, instead of becoming 'Ii'). Anything that is not text (a blank, a numeric code) is kept."""
+    if not isinstance(value, str):
+        return value
+    titled = value.title().replace('_', '-')
+    head, space, last = titled.rpartition(' ')
+    if space and _ROMAN.fullmatch(last.lower()):
+        titled = f'{head} {last.upper()}'
+    return titled
 
 
 def standardize_admin(dataset: gpd.GeoDataFrame | pd.DataFrame, admin: AdminColumns | None) -> gpd.GeoDataFrame | pd.DataFrame:
