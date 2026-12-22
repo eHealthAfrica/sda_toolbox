@@ -776,12 +776,19 @@ class TestMicroplanRoutes(Responsive):
 
 class TestReportRoutes(Responsive):
     def test_post_implementation_report(self):
+        report = SimpleNamespace(headers=lambda: {'X-Data-Warning': 'blank_lga: 2 settlements'})
+        checks = SimpleNamespace(validate_input=lambda data, col: report, count_lgas=lambda data: 3,
+                                 check_output=lambda rep, charts, lgas: None)
         route = load_route(
             'apps/tracking/reporter/post_implementation_report.py',
             **{'toolbox.access.read_mgr': dict(read_dataset=serving(FRAME)),
                'toolbox.tools': dict(find_column=lambda data, col, error: col),
+               'toolbox.dataops': dict(post_report=checks),
                'toolbox.reporting.create_reports': dict(generate_post_implementation_report=slow(['chart']))})
-        self.check(lambda: route.generate_post_implementation_reports(upload(), 'Visitation'), expect=['chart'])
+        response = SimpleNamespace(headers={})
+        self.check(lambda: route.generate_post_implementation_reports(upload(), response, report_col='Visitation'),
+                   expect=['chart'])
+        self.assertEqual(response.headers, {'X-Data-Warning': 'blank_lga: 2 settlements'})
 
     def daily_report_route(self, checks, built=None):
         class DailyReport:

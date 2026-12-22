@@ -304,17 +304,25 @@ class TestHowItIsFiled(unittest.TestCase):
 
 
 class TestWiring(unittest.TestCase):
-    """The app must add the limit before CORS so the 413 carries CORS headers and is tracked."""
+    """The order the app adds its middleware in. Starlette puts the last one added on the outside, so a request
+    passes CORS -> sign-in check -> job logging -> upload limit -> route (see sda_toolbox.py)."""
 
-    def test_limit_is_added_before_cors_and_the_job_tracker(self):
+    def test_limit_is_innermost_and_cors_outermost(self):
         path = os.path.join(os.path.dirname(upload_limit.__file__), '..', 'sda_toolbox.py')
         with open(path, encoding='utf-8') as handle:
             source = handle.read()
-        limit = source.index('UploadSizeLimitMiddleware)')
-        cors = source.index('app.add_middleware(\n    CORSMiddleware')
+        limit = source.index('app.add_middleware(UploadSizeLimitMiddleware)')
         tracker = source.index('app.add_middleware(JobLoggingMiddleware)')
-        self.assertLess(limit, cors)
-        self.assertLess(cors, tracker)
+        auth = source.index('app.add_middleware(AuthMiddleware)')
+        cors = source.index('app.add_middleware(\n    CORSMiddleware')
+        # The limit is added first (innermost): a 413 still passes the job tracker (filed as user_input) and CORS
+        # (the browser can read it).
+        self.assertLess(limit, tracker)
+        # The sign-in check is outside job logging: a refused request is never recorded as a failed tool run.
+        self.assertLess(tracker, auth)
+        # CORS is added last (outermost): a 401/403 and a 413 both carry the headers the browser needs.
+        self.assertLess(auth, cors)
+        self.assertEqual(source.count('app.add_middleware('), 4, 'a new middleware: place it and extend this test')
 
 
 if __name__ == '__main__':
