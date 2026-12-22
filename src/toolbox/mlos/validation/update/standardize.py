@@ -82,18 +82,31 @@ def standardize_admin_records(dataset: pd.DataFrame, purpose: Policy):
     return dataset
 
 
+def _title_admin_name(value: Any) -> Any:
+    """'KAFIN_ROMI' -> 'Kafin-Romi'. Anything that is not text (a blank, a numeric code) is kept as it is."""
+    return value.title().replace('_', '-') if isinstance(value, str) else value
+
+
 def standardize_admin(dataset: gpd.GeoDataFrame | pd.DataFrame, admin: AdminColumns | None) -> gpd.GeoDataFrame | pd.DataFrame:
+    """Title-case the admin columns and turn underscores into hyphens, in place.
+
+    A level the file has no column for (None, as the settlement often is) is skipped. Only text is changed: a
+    numeric code or a blank stays as it was (`.str` would have raised on a numeric column and blanked the numbers in
+    a mixed one)."""
     admin = admin if admin else AdminColumns.create_by_search(dataset)
-    admin_columns = admin.__dict__
-    for level, admin_col in admin_columns.items():
-        dataset[admin_col] = dataset[admin_col].str.title().str.replace('_', '-')
+    for admin_col in admin.__dict__.values():
+        if admin_col is None:
+            continue
+        dataset[admin_col] = dataset[admin_col].map(_title_admin_name)
 
     return dataset
 
 
 def standardize_admin_records_to_boundary(dataset: pd.DataFrame, admin: AdminColumns, boundary: pd.DataFrame) -> pd.DataFrame:
     logging.info('Standardize Admin Records')
-    # dataset = standardize_admin(dataset, admin)
+    # Title case first: the names the boundary does not match (and the state, which is not matched) come out in the
+    # same form as those it does.
+    dataset = standardize_admin(dataset, admin)
 
     # 'State*LGA' and 'State*LGA*Ward' keys are built with zip + f-strings instead of row-wise apply: the same strings
     # (a blank still becomes 'nan'), without building a Series per row. The boundary is no longer modified.

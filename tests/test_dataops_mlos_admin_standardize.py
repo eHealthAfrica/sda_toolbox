@@ -187,6 +187,47 @@ class StandardizesTheColumnsItWasGiven(unittest.TestCase):
         self.assertEqual(list(out['District']), ['Alkaleri', 'Gamawa'])     # the misspelt LGA takes the boundary's name
         self.assertEqual(list(data['District']), ['Alkalari', 'Gamawa'])    # the upload itself is left as it was
 
+    def test_names_come_out_title_cased_even_where_the_boundary_has_no_match(self):
+        # No settlement column (None), as the route allows; the state is never matched, only title-cased.
+        data = pd.DataFrame({'State': ['BAUCHI', 'BAUCHI'], 'LGA': ['GAMAWA', 'GAMAWA'],
+                             'Ward': ['KAFIN_ROMI', 'NOWHERE_NEAR']})
+        boundary = pd.DataFrame({'statename': ['Bauchi'], 'lganame': ['Gamawa'], 'wardname': ['Kafin Romi']})
+        columns = {'state': 'State', 'lga': 'LGA', 'ward': 'Ward', 'settlement': None}
+        out = self.admin_boundary.standardize_admin_names(data, columns, boundary)
+        self.assertEqual(list(out['State']), ['Bauchi', 'Bauchi'])
+        self.assertEqual(list(out['LGA']), ['Gamawa', 'Gamawa'])
+        self.assertEqual(list(out['Ward']), ['Kafin Romi', 'Nowhere-Near'])  # matched; unmatched but in the same form
+
+
+class TitleCasesTheAdminColumns(unittest.TestCase):
+    """standardize_admin, the first step of every standardization to the boundary."""
+
+    def setUp(self):
+        try:
+            from toolbox.mlos import AdminColumns
+            from toolbox.mlos.validation.update.standardize import standardize_admin
+        except ImportError as exc:
+            self.skipTest(f'toolbox.mlos is not importable here: {exc}')
+        self.admin_columns, self.standardize_admin = AdminColumns, standardize_admin
+
+    def test_title_case_and_hyphens(self):
+        data = pd.DataFrame({'s': ['BAUCHI'], 'l': ['gamawa'], 'w': ['kafin_romi'], 'n': ['unguwar sarki']})
+        out = self.standardize_admin(data, self.admin_columns('s', 'l', 'w', 'n'))
+        self.assertEqual(out.iloc[0].tolist(), ['Bauchi', 'Gamawa', 'Kafin-Romi', 'Unguwar Sarki'])
+
+    def test_a_level_without_a_column_is_skipped(self):
+        data = pd.DataFrame({'s': ['KANO'], 'l': ['GWALE'], 'w': ['DAUSAYI']})
+        out = self.standardize_admin(data, self.admin_columns('s', 'l', 'w', None))
+        self.assertEqual(out.iloc[0].tolist(), ['Kano', 'Gwale', 'Dausayi'])
+
+    def test_codes_and_blanks_are_kept(self):
+        numeric = pd.DataFrame({'s': ['KANO'], 'l': ['GWALE'], 'w': [101]})
+        self.assertEqual(self.standardize_admin(numeric, self.admin_columns('s', 'l', 'w'))['w'].tolist(), [101])
+        mixed = pd.DataFrame({'s': ['KANO'] * 3, 'l': ['GWALE', None, 'GWALE'], 'w': ['DAUSAYI', 7, None]})
+        out = self.standardize_admin(mixed, self.admin_columns('s', 'l', 'w'))
+        self.assertEqual(out['w'].tolist()[:2], ['Dausayi', 7])
+        self.assertTrue(pd.isna(out['w'].iloc[2]) and pd.isna(out['l'].iloc[1]))
+
 
 if __name__ == '__main__':
     unittest.main()
