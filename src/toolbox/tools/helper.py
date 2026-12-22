@@ -2,6 +2,7 @@ import io
 import os
 import re
 import inspect
+import threading
 import sqlite3
 import string
 import zipfile
@@ -64,6 +65,22 @@ def parse_read_parameters_ii(parameters: dict[str, Any]):
     return final_queries, values
 
 
+def build_spatial_query(geoms: list):
+    """A WITH clause of points from WKT points in longitude/latitude: POINT (7.1 12.3) -> ST_MakePoint(7.1, 12.3)."""
+    point_strs = []
+    for geom_str in geoms:
+        xy = ', '.join(re.findall(r"-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?", str(geom_str))[:2])
+        point_str = f"(ST_SetSRID(ST_MakePoint({xy}), 4326))"
+        point_strs.append(point_str)
+
+    point_query = f"""
+        WITH pts (geom) AS (
+        VALUES
+        {', '.join(point_strs)}
+    )"""
+    return point_query
+
+
 def get_next_letter(current_letter, restart=False):
     if restart or not current_letter:
         return 'A'
@@ -96,6 +113,7 @@ def generate_output_name(input_file_name: str, ext: str, suffix: str=None):
     datestamp = datetime.today().strftime("%Y%m%d")
     # names = list(filter(lambda x: x is not None, [base_names, suffix, datestamp]))
     return f"{'_'.join(base_names)}_{suffix}_{datestamp}.{ext}"
+
 
 # @atimer
 async def save_uploaded_file(upload_file: Any, temp_dir, factor:int =1):
@@ -308,6 +326,37 @@ def _resolve_uuid_cache_db() -> str:
 CACHE_TABLE = 'uuid_reserve'
 UUID_CACHE_DB = _resolve_uuid_cache_db()
 
+# The reserve is kept in SQLite (uuid_cache.db), or in the `uuid_reserve` table of the app's Postgres database so
+# that it survives a redeploy with no volume. job_tracker/pg.py decides which (JOBS_BACKEND, else an explicit
+# UUID_CACHE_DB_PATH, else the database settings). Each row carries the copy of the app that reserved it (`env`),
+# so a sandbox never uses up the live app's UUIDs. The module is imported when needed: job_tracker pulls in a good
+# deal of the app, and this module is loaded first.
+_PG_UUID_TABLE = (
+    "CREATE TABLE IF NOT EXISTS uuid_reserve ("
+    "env TEXT NOT NULL DEFAULT 'live', uuid TEXT NOT NULL, "
+    "created_at TEXT NOT NULL DEFAULT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'), "
+    "PRIMARY KEY (env, uuid))"
+)
+_pg_uuid_ready = False
+_pg_uuid_lock = threading.Lock()
+
+
+def _uuid_pg():
+    """The Postgres helper module when the reserve lives in Postgres, otherwise None."""
+    from toolbox.job_tracker import pg
+
+    return pg if pg.use_postgres('UUID_CACHE_DB_PATH') else None
+
+
+def _ensure_uuid_table(pg) -> None:
+    global _pg_uuid_ready
+    if _pg_uuid_ready:
+        return
+    with _pg_uuid_lock:
+        if not _pg_uuid_ready:
+            pg.ensure_tables(('uuid_reserve',), (_PG_UUID_TABLE,), 'uuid reserve')
+            _pg_uuid_ready = True
+
 
 def _open_uuid_cache() -> sqlite3.Connection:
     """Open the UUID reservation database, creating the table on first use.
@@ -334,6 +383,13 @@ def search_uuid_cache_many(uuids: Iterable[str]) -> set[str]:
     wanted = list(dict.fromkeys(uuids))
     if not wanted:
         return set()
+    pg = _uuid_pg()
+    if pg:
+        _ensure_uuid_table(pg)
+        with pg.connect() as conn:
+            rows = conn.execute('SELECT uuid FROM uuid_reserve WHERE env = ? AND uuid = ANY(?::text[])',
+                                (pg.app_env(), wanted)).fetchall()
+        return {row[0] for row in rows}
     db = _open_uuid_cache()
     try:
         found: set[str] = set()
@@ -357,6 +413,19 @@ def reserve_uuids(uuids: Iterable[str]) -> set[str]:
     check and the insert are one statement (`INSERT OR IGNORE` on the primary key), so two requests for the same
     new UUID cannot both win. A UUID repeated within `uuids` is reserved once."""
     mine: set[str] = set()
+    pg = _uuid_pg()
+    if pg:
+        wanted = list(dict.fromkeys(uuids))
+        if not wanted:
+            return mine
+        _ensure_uuid_table(pg)
+        with pg.connect() as conn:
+            # One statement for the whole batch; ON CONFLICT leaves out any UUID already reserved, and RETURNING
+            # lists only the ones this call reserved.
+            rows = conn.execute(
+                'INSERT INTO uuid_reserve (env, uuid) SELECT ?, unnest(?::text[]) ON CONFLICT DO NOTHING RETURNING uuid',
+                (pg.app_env(), wanted)).fetchall()
+        return {row[0] for row in rows}
     db = _open_uuid_cache()
     try:
         with db:  # one transaction: commits on success, rolls back on error
@@ -408,6 +477,11 @@ def clear_uuid_cache() -> int:
 
     For use once a new MLoS version has been loaded: the reserved UUIDs are in it by then, so
     the settlements check finds them and the reservations are no longer needed."""
+    pg = _uuid_pg()
+    if pg:
+        _ensure_uuid_table(pg)
+        with pg.connect() as conn:
+            return conn.execute('DELETE FROM uuid_reserve WHERE env = ?', (pg.app_env(),)).rowcount
     db = _open_uuid_cache()
     try:
         with db:  # commits on success, rolls back on error
@@ -419,12 +493,20 @@ def clear_uuid_cache() -> int:
 def uuid_cache_stats() -> dict:
     """How many UUIDs are reserved right now, and when the oldest and newest reservation were made (ISO, UTC;
     both None when nothing is reserved). Read-only: the Admin page shows it next to the Clear button."""
-    db = _open_uuid_cache()
-    try:
-        count, oldest, newest = db.execute(
-            f"SELECT COUNT(*), MIN(created_at), MAX(created_at) FROM {CACHE_TABLE}").fetchone()
-    finally:
-        db.close()
+    pg = _uuid_pg()
+    if pg:
+        _ensure_uuid_table(pg)
+        with pg.connect() as conn:
+            count, oldest, newest = tuple(conn.execute(
+                'SELECT COUNT(*), MIN(created_at), MAX(created_at) FROM uuid_reserve WHERE env = ?',
+                (pg.app_env(),)).fetchone())
+    else:
+        db = _open_uuid_cache()
+        try:
+            count, oldest, newest = db.execute(
+                f"SELECT COUNT(*), MIN(created_at), MAX(created_at) FROM {CACHE_TABLE}").fetchone()
+        finally:
+            db.close()
 
     def iso(stamp):  # SQLite's CURRENT_TIMESTAMP is 'YYYY-MM-DD HH:MM:SS' in UTC
         return stamp.replace(' ', 'T') + '+00:00' if stamp else None

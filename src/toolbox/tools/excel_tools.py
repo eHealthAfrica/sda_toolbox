@@ -32,6 +32,8 @@ def add_data_validation_rules(excel_writer: ExcelWriter, preset_attributes: Pres
         return
 
     for config_key, values in preset_map.items():
+        if config_key not in data.columns:
+            continue
         col_idx = data.columns.get_loc(config_key) + 1
         column_letter = get_column_letter(col_idx)
         str_values = ','.join(values)

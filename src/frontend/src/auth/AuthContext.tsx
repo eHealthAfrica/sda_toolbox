@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ApiError, fetchMe, login, logoutRequest } from '../api/client'
+import { activityIsStale, IDLE_LIMIT_MS, idleNotice, markActivity } from '../api/activity'
 import { getToken, onUnauthorized, setToken, TOKEN_STORAGE_KEY } from '../api/session'
 import type { AuthUser } from '../types/auth'
 
@@ -13,6 +14,8 @@ interface AuthValue {
   notice: string | null
   signIn: (username: string, password: string) => Promise<void>
   signOut: () => Promise<void>
+  // Signs out because of inactivity, and tells the person why on the sign-in screen. Only IdleGuard calls it.
+  signOutIdle: () => Promise<void>
   // After the person changes their own password or the server reports a changed user.
   replaceUser: (user: AuthUser) => void
 }
@@ -39,6 +42,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!getToken()) return
+    // A session left behind for longer than the idle limit (a tab or browser closed overnight, a computer that
+    // slept) is not picked up again. The server session is ended too, so the token is dead everywhere.
+    if (activityIsStale(IDLE_LIMIT_MS)) {
+      void logoutRequest().catch(() => undefined)
+      endSession(idleNotice())
+      return
+    }
     let cancelled = false
     fetchMe()
       .then((me) => {
@@ -76,6 +86,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signIn = useCallback(async (username: string, password: string) => {
     const result = await login(username, password)
     setToken(result.token)
+    markActivity(Date.now(), true)
     setUser(result.user)
     setNotice(null)
     setStatus('signedIn')
@@ -90,9 +101,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     endSession(null)
   }, [endSession])
 
+  const signOutIdle = useCallback(async () => {
+    try {
+      await logoutRequest()
+    } catch {
+      // Dropped here either way, as in signOut.
+    }
+    endSession(idleNotice())
+  }, [endSession])
+
   const value = useMemo<AuthValue>(
-    () => ({ status, user, notice, signIn, signOut, replaceUser: setUser }),
-    [status, user, notice, signIn, signOut],
+    () => ({ status, user, notice, signIn, signOut, signOutIdle, replaceUser: setUser }),
+    [status, user, notice, signIn, signOut, signOutIdle],
   )
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

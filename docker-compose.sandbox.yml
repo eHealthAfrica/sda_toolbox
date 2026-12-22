@@ -11,24 +11,25 @@
 #   .\scripts\sandbox.ps1 reset    stop it and delete the sandbox's own jobs and login data
 #
 # What is separate from the live app:
-#   * jobs.sqlite3 and auth.sqlite3: the sandbox has its own volumes, so test runs never count toward the
-#     live success rate, incidents, Reliability page or report.
+#   * Job history, incidents, alert state, the UUID reserve and sign-ins are kept in SQLite files (jobs.sqlite3,
+#     uuid_cache.db, auth.sqlite3) on the sandbox's own volume, never in the Postgres database. The live app keeps
+#     them in Postgres, so test runs never count toward its success rate, incidents, Reliability page or report,
+#     and a test run can never use up a UUID the live app has reserved.
 #   * Alerts: the Slack webhook, alert emails, the canary token and the Asana token are blanked, so a test
 #     failure can never page anyone or open a live incident, and a test ticket never makes an Asana task.
 #   * Sessions: the sandbox is a different origin (port 3001), so signing in there never signs you in to the
 #     live app, and the other way round.
 #
-# What is shared on purpose:
-#   * User accounts. They live in the `users` table of the database (see src/toolbox/auth/store.py) and the
-#     sandbox reads the same table, so the same login works, and a person added or changed on the live app's
-#     Users page is there at once. Sessions and the sign-in log are tagged "sandbox", so a sandbox sign-in is
-#     never valid on the live app. If you point the sandbox at a COPY of the database (.env.sandbox), that copy
-#     needs its own users table: make the copy with the data, or run scripts/auth_postgres.sql and add an admin.
+# User accounts are separate too: the sandbox keeps its own, in auth.sqlite3 on its volume. The first
+# administrator is created from ADMIN_USERNAME and ADMIN_PASSWORD below the first time the sandbox starts, and
+# further people are added on the sandbox's own Users page. A live login does not work here, and the other way round.
+# To make the sandbox read the live `users` table instead, remove AUTH_BACKEND below.
 #
 # What is shared unless you change it:
-#   * The Postgres database. By default the sandbox reads .env, exactly as the live app does, so a tool that
-#     WRITES to the database would write to the live data. To point the sandbox at a copy, create .env.sandbox
-#     (see sandbox.env.example) with HOST / PORT / DB / USER / PASSWORD for that copy.
+#   * The Postgres database for the data the tools read and write (settlements, wards and so on). By default the
+#     sandbox reads .env, exactly as the live app does, so a tool that WRITES to those tables would write to the
+#     live data. To point the sandbox at a copy, create .env.sandbox (see sandbox.env.example) with
+#     HOST / PORT / DB / USER / PASSWORD for that copy, for example the subset test database.
 
 volumes:
   sandbox-job-tracker-logs:
@@ -53,6 +54,10 @@ services:
     environment:
       # Listed here, after env_file, so these always win.
       APP_ENV: sandbox
+      # Keep jobs, incidents, alert state, the UUID reserve and accounts in SQLite on this container's own volume,
+      # even though .env holds the live database settings. These win over .env because they are listed here.
+      JOBS_BACKEND: sqlite
+      AUTH_BACKEND: sqlite
       ALERT_WEBHOOK_URL: ""
       ALERT_EMAIL_TO: ""
       TICKET_WEBHOOK_URL: ""
@@ -61,9 +66,9 @@ services:
       CANARY_TOKEN: ""
       CORS_ALLOW_ORIGINS: "http://localhost:3001,http://127.0.0.1:3001"
       # The first administrator is created on the live app, never here.
-      ADMIN_USERNAME: ""
+      ADMIN_USERNAME: "tester"
       ADMIN_EMAIL: ""
-      ADMIN_PASSWORD: ""
+      ADMIN_PASSWORD: "testeradmin"
     ports:
       - "8001:8000"
     volumes:
@@ -71,9 +76,8 @@ services:
       - sandbox-job-tracker-data:/app/src/toolbox/data
     networks:
       - sda-toolbox-net
-    depends_on:
-      db:
-        condition: service_healthy
+    # No depends_on for the database: it may be hosted elsewhere (HOST in .env is not "db"), and there is then no
+    # `db` service to wait for. scripts/sandbox.ps1 starts the local database first when HOST=db.
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/docs', timeout=3).status==200 else 1)"]
       interval: 30s
@@ -90,6 +94,7 @@ services:
         # Baked into the built JS: the sandbox page calls the sandbox API, and shows its orange SANDBOX strip.
         VITE_API_BASE_URL: ${SANDBOX_API_BASE_URL:-http://localhost:8001}
         VITE_APP_ENV: sandbox
+        VITE_IDLE_MINUTES: ${FRONTEND_IDLE_MINUTES:-30}
     image: sda-toolbox-frontend:sandbox
     container_name: sda-toolbox-frontend-sandbox
     ports:

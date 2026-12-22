@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
+from toolbox.job_tracker import pg
 from toolbox.job_tracker.classify import is_counted
 
 # What this is: the numbers behind GET /jobs/stats and the Reliability page.
@@ -93,8 +94,9 @@ def compute_stats(
 
     conn.row_factory = sqlite3.Row
 
-    where = ["status != 'active'", 'started_at >= ?', 'started_at < ?']
-    params: list[Any] = [start.isoformat(), end.isoformat()]
+    env = pg.app_env()
+    where = ["status != 'active'", 'started_at >= ?', 'started_at < ?', 'env = ?']
+    params: list[Any] = [start.isoformat(), end.isoformat(), env]
     if tool:
         where.append('tool = ?')
         params.append(tool)
@@ -168,7 +170,7 @@ def compute_stats(
                          sample=_first_line(row['error_detail'] or row['error']))
 
     # --- incidents -----------------------------------------------------
-    inc_where, inc_params = ["status != 'resolved'"], []
+    inc_where, inc_params = ["status != 'resolved'", 'env = ?'], [env]
     if tool:
         inc_where.append('tool = ?')
         inc_params.append(tool)
@@ -178,8 +180,8 @@ def compute_stats(
     ).fetchall()
     open_by_tool = {r['tool']: r['id'] for r in open_rows}  # newest unresolved wins
 
-    res_where = ["status = 'resolved'", 'resolved_at >= ?', 'resolved_at < ?']
-    res_params = [start.isoformat(), end.isoformat()]
+    res_where = ["status = 'resolved'", 'resolved_at >= ?', 'resolved_at < ?', 'env = ?']
+    res_params = [start.isoformat(), end.isoformat(), env]
     if tool:
         res_where.append('tool = ?')
         res_params.append(tool)
@@ -280,8 +282,8 @@ def compute_comparison(
     for entry in previous['by_tool']:
         entry['open_incident_id'] = None
 
-    sql = 'SELECT MIN(started_at) FROM jobs' + ('' if include_canary else " WHERE source = 'user'")
-    earliest = conn.execute(sql).fetchone()[0]
+    sql = 'SELECT MIN(started_at) FROM jobs WHERE env = ?' + ('' if include_canary else " AND source = 'user'")
+    earliest = conn.execute(sql, (pg.app_env(),)).fetchone()[0]
     covered = 0
     if earliest:
         previous_start = datetime.fromisoformat(previous['window']['from']).date()

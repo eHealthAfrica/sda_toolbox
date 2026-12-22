@@ -50,6 +50,17 @@ def standardize_admin_names(
         data: pd.DataFrame, columns: dict[str, Optional[str]], boundary: pd.DataFrame) -> pd.DataFrame:
     """A standardized copy of the file (the upload itself is left as it was, so its names can still be counted)."""
     logging.info('Standardizing MLoS admin names to the ward boundary')
-    admin = AdminColumns(
-        state=columns['state'], lga=columns['lga'], ward=columns['ward'], settlement=columns['settlement'])
+    # admin = AdminColumns(
+    #     state=columns['state'], lga=columns['lga'], ward=columns['ward'], settlement=columns['settlement'])
+    admin = AdminColumns.create_by_search(data)
     return standardize_admin_records_to_boundary(data.copy(), admin, boundary)
+
+
+if __name__ == '__main__':
+    import asyncio
+    from toolbox.access.read_mgr import read_dataset
+    state = 'Bauchi'
+    boundary = read_boundary([state])
+    df = asyncio.run(read_dataset(r"C:\Users\enyinnaya.nwaiwu\Downloads\Tentative MLoS v13.2.xlsx"))
+    state_df = df.loc[df['state_name'].str.lower()==state.lower()]
+    standardize_admin_names(state_df, ['x', 'y'], boundary)

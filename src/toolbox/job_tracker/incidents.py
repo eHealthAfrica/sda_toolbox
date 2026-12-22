@@ -3,6 +3,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from toolbox.job_tracker import pg
 from toolbox.job_tracker.classify import excluded_categories, is_counted
 
 # What this is: the incident log behind the Reliability page — one row per
@@ -24,8 +25,9 @@ from toolbox.job_tracker.classify import excluded_categories, is_counted
 #   * A person can acknowledge or resolve it by hand through PATCH
 #     /incidents/{id}; resolving needs a written resolution.
 #
-# Every function takes an open sqlite3 connection from store.py. They do not
-# commit; the caller's `with _connect()` block does.
+# Every function takes an open connection from store.py (SQLite, or Postgres
+# through pg.PgConn). They do not commit; the caller's `with _connect()` block
+# does. Only this copy of the app's incidents (`env`) are read or changed.
 
 SEVERITIES = ('sev1', 'sev2', 'sev3')
 STATUSES = ('open', 'acknowledged', 'resolved')
@@ -79,9 +81,9 @@ def _to_dict(row: sqlite3.Row, now: Optional[datetime] = None) -> dict[str, Any]
 
 def _unresolved_for_tool(conn: sqlite3.Connection, tool: str) -> Optional[sqlite3.Row]:
     return conn.execute(
-        f"SELECT {_FIELDS} FROM incidents WHERE tool = ? AND status != 'resolved' "
+        f"SELECT {_FIELDS} FROM incidents WHERE tool = ? AND status != 'resolved' AND env = ? "
         'ORDER BY opened_at DESC LIMIT 1',
-        (tool,),
+        (tool, pg.app_env()),
     ).fetchone()
 
 
@@ -94,7 +96,7 @@ def on_job_finished(conn: sqlite3.Connection, job_id: str) -> Optional[dict[str,
     the incident id and the tool, label, category and error type involved."""
     # Serialises concurrent finishers: without it two simultaneous failures
     # on one tool could each see "no open incident" and open two.
-    conn.execute('BEGIN IMMEDIATE')
+    pg.lock(conn, 'incidents')
     conn.row_factory = sqlite3.Row
     job = conn.execute(
         'SELECT id, tool, label, status, error_category, error_type, traceback_hash '
@@ -122,11 +124,11 @@ def on_job_finished(conn: sqlite3.Connection, job_id: str) -> Optional[dict[str,
         incident_id = str(uuid.uuid4())
         conn.execute(
             'INSERT INTO incidents (id, tool, title, severity, status, error_category, traceback_hash, '
-            'opened_at, failure_count, first_job_id, last_job_id) '
-            "VALUES (?, ?, ?, 'sev3', 'open', ?, ?, ?, 1, ?, ?)",
+            'opened_at, failure_count, first_job_id, last_job_id, env) '
+            "VALUES (?, ?, ?, 'sev3', 'open', ?, ?, ?, 1, ?, ?, ?)",
             (
                 incident_id, job['tool'], f"{job['label']}: {what}",
-                job['error_category'], job['traceback_hash'], _now(), job['id'], job['id'],
+                job['error_category'], job['traceback_hash'], _now(), job['id'], job['id'], pg.app_env(),
             ),
         )
         return event('opened', incident_id)
@@ -138,10 +140,10 @@ def on_job_finished(conn: sqlite3.Connection, job_id: str) -> Optional[dict[str,
         excluded = excluded_categories()
         placeholders = ','.join('?' for _ in excluded) or "''"
         recent = conn.execute(
-            "SELECT status FROM jobs WHERE tool = ? AND status IN ('completed', 'failed') "
+            "SELECT status FROM jobs WHERE tool = ? AND env = ? AND status IN ('completed', 'failed') "
             f"AND NOT (status = 'failed' AND COALESCE(error_category, 'code_error') IN ({placeholders})) "
-            'ORDER BY ended_at DESC, rowid DESC LIMIT ?',
-            (job['tool'], *excluded, AUTO_RESOLVE_AFTER),
+            f"ORDER BY ended_at DESC, {pg.tiebreak(conn, 'started_at', 'id')} LIMIT ?",
+            (job['tool'], pg.app_env(), *excluded, AUTO_RESOLVE_AFTER),
         ).fetchall()
         if len(recent) == AUTO_RESOLVE_AFTER and all(r['status'] == 'completed' for r in recent):
             now = _now()
@@ -167,7 +169,7 @@ def list_incidents(
     limit: int = 50,
 ) -> list[dict[str, Any]]:
     limit = max(1, min(limit, 200))
-    where, params = [], []
+    where, params = ['env = ?'], [pg.app_env()]
     if status != 'all':
         where.append('status = ?')
         params.append(status)
@@ -177,7 +179,7 @@ def list_incidents(
     clause = f"WHERE {' AND '.join(where)}" if where else ''
     conn.row_factory = sqlite3.Row
     rows = conn.execute(
-        f'SELECT {_FIELDS} FROM incidents {clause} ORDER BY opened_at DESC, rowid DESC LIMIT ?',
+        f"SELECT {_FIELDS} FROM incidents {clause} ORDER BY opened_at DESC, {pg.tiebreak(conn, 'id')} LIMIT ?",
         (*params, limit),
     ).fetchall()
     now = datetime.now(timezone.utc)
@@ -189,9 +191,10 @@ def update_incident(
 ) -> tuple[dict[str, Any], bool]:
     """Apply a manual change. Raises IncidentError(404/409/422) for a bad
     request; returns (updated incident, True if this call resolved it)."""
-    conn.execute('BEGIN IMMEDIATE')
+    pg.lock(conn, 'incidents')
     conn.row_factory = sqlite3.Row
-    current = conn.execute(f'SELECT {_FIELDS} FROM incidents WHERE id = ?', (incident_id,)).fetchone()
+    current = conn.execute(
+        f'SELECT {_FIELDS} FROM incidents WHERE id = ? AND env = ?', (incident_id, pg.app_env())).fetchone()
     if current is None:
         raise IncidentError(404, f'No incident with id {incident_id}.')
 

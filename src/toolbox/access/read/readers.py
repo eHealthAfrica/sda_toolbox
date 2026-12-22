@@ -2,7 +2,7 @@ import io
 import re
 import logging
 import warnings
-from typing import Any, Iterable
+from typing import Any, Iterable, Literal
 from pathlib import Path
 
 import pandas as pd
@@ -18,12 +18,11 @@ from toolbox.csv_encoding import read_csv
 from toolbox.utils import Credential
 from toolbox.spatial_mgr import GeomColumns
 from toolbox.spatial_mgr import convert_to_geodata
-from toolbox.tools import parse_read_parameters_ii, parse_read_parameters
+from toolbox.tools import parse_read_parameters_ii, parse_read_parameters, build_spatial_query
 from toolbox.access.read.spatial_handler import ESRIHandler, OSGeoHandler
 from toolbox.exceptions import FileNotFound, NotSupportedError, NoRecordsFound
 
 warnings.filterwarnings(action='ignore')
-
 
 class SpatialHandler:
     def __init__(self, file_path: UploadFile | str):
@@ -204,6 +203,26 @@ class ReadDBData(Reader):
                     value_str = ", ".join(val for val in values) if params else ""
                     raise NoRecordsFound(
                         'No Records found', f'No Records in for {value_str} in {columns} in {self.db_table} was found')
+
+                return data
+        finally:
+            self.engine.dispose()
+
+    def read_by_geometry(self, relationship: Literal['dwithin', 'intersects', 'within'], geometries: list)-> gpd.GeoDataFrame:
+
+        point_query = build_spatial_query(geometries)
+        spatial_query = f"""
+            {point_query}
+
+            SELECT DISTINCT t.*
+            FROM {self.db_table} t
+            JOIN pts p
+              ON ST_{relationship}(t.{self.geo_col}, p.geom, 0.0018000180001800019);"""
+
+        try:
+            with self.engine.connect() as conn:
+                data: gpd.GeoDataFrame = gpd.read_postgis(sql=spatial_query, con=conn, geom_col=self.geo_col)
+                data.rename_geometry('geometry', inplace=True) if 'geom' in data.columns else None
 
                 return data
         finally:

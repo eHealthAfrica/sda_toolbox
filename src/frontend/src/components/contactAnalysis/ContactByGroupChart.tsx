@@ -12,17 +12,22 @@ interface ContactByGroupChartProps {
   // drills the whole page's shared state -> LGA -> ward selection one level
   // further in. See ContactAnalysisPage.tsx's drillLevel/handleDrillSelect.
   onSelect?: (group: string) => void
+  // Row count the page sizes both side-by-side charts for (the larger of the
+  // two), so their plots end at the same height.
+  rowCount?: number
 }
 
-const ROW_HEIGHT = 24
+const ROW_HEIGHT = 26
+const MIN_PLOT_HEIGHT = 180
+const MAX_PLOT_HEIGHT = 440
 
 // Average `contact` (rounds visited) per group at the page's current drill
 // level, one bar per group graded on the same continuous good/critical ramp
 // as the map and count cards (utils/colors.ts::getContactCountColor) rather
 // than a single flat bar color — so a low-contact group reads red at a
 // glance without needing to check the axis.
-export default function ContactByGroupChart({ data, title, groupLabel, emptyMessage, maxContact, onSelect }: ContactByGroupChartProps) {
-  const chartHeight = Math.max(200, data.length * ROW_HEIGHT)
+export default function ContactByGroupChart({ data, title, groupLabel, emptyMessage, maxContact, onSelect, rowCount }: ContactByGroupChartProps) {
+  const chartHeight = Math.max(MIN_PLOT_HEIGHT, Math.max(data.length, rowCount ?? 0) * ROW_HEIGHT)
 
   return (
     <div
@@ -32,25 +37,27 @@ export default function ContactByGroupChart({ data, title, groupLabel, emptyMess
         borderRadius: 'var(--radius-lg)',
         boxShadow: 'var(--shadow-sm)',
         padding: 16,
-        marginBottom: 24,
+        minWidth: 0,
       }}
     >
-      <h3 style={{ fontSize: 14, marginBottom: 4 }}>{title}</h3>
-      <div style={{ fontSize: 11, color: 'var(--color-text-muted)', marginBottom: 8 }}>
-        {data.length.toLocaleString()} {groupLabel}
-        {onSelect && data.length > 0 ? ' · click a bar to drill down' : ''}
+      <div style={{ minHeight: 56 }}>
+        <h3 style={{ fontSize: 14, marginBottom: 4 }}>{title}</h3>
+        <div style={{ fontSize: 11, color: 'var(--color-text-muted)', marginBottom: 8 }}>
+          {data.length.toLocaleString()} {groupLabel} · highest average contact first
+          {onSelect && data.length > 0 ? ' · click a bar to drill down' : ''}
+        </div>
       </div>
       {data.length === 0 ? (
         <div style={{ padding: 40, textAlign: 'center', color: 'var(--color-text-muted)', fontSize: 13 }}>
           {emptyMessage}
         </div>
       ) : (
-        <div style={{ maxHeight: 520, overflowY: 'auto' }}>
+        <div style={{ maxHeight: MAX_PLOT_HEIGHT, overflowY: 'auto' }}>
           <ResponsiveContainer width="100%" height={chartHeight}>
             <BarChart data={data} layout="vertical" margin={{ left: 8, right: 24, top: 4, bottom: 4 }}>
               <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="var(--color-border)" />
               <XAxis type="number" domain={[0, maxContact]} allowDecimals={false} tick={{ fontSize: 11 }} />
-              <YAxis type="category" dataKey="group" width={170} tick={{ fontSize: 11 }} interval={0} />
+              <YAxis type="category" dataKey="group" width={150} tick={{ fontSize: 11 }} interval={0} />
               <Tooltip formatter={(value: number) => [value.toFixed(2), 'Average contact']} />
               <Bar
                 dataKey="avgContact"

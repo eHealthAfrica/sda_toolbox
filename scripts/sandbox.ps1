@@ -12,6 +12,9 @@
   This script only ever touches the two sandbox services and the two sandbox volumes. It never runs
   "docker compose down" and never removes a live volume.
 
+  The database: with HOST=db in .env the sandbox uses the local database container (sda-toolbox-db), which "up"
+  starts if it is not running. With any other HOST (a database hosted elsewhere) no local database is started.
+
 .EXAMPLE
   .\scripts\sandbox.ps1 up        # build and start the sandbox
   .\scripts\sandbox.ps1 logs      # follow the sandbox API log
@@ -42,14 +45,51 @@ function Invoke-Compose {
     if ($LASTEXITCODE -ne 0) { throw "docker compose $($args -join ' ') failed (exit code $LASTEXITCODE)." }
 }
 
+# Runs a docker command that is allowed to fail and reports only whether it worked. Windows PowerShell 5.1 turns
+# the error text of a native command into a terminating error while $ErrorActionPreference is 'Stop', even when
+# it is redirected, so the preference is relaxed for the duration of the call.
+function Invoke-DockerQuiet {
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = & docker @args 2>&1
+        return [pscustomobject]@{ Ok = ($LASTEXITCODE -eq 0); Output = (($output | Out-String).Trim()) }
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+}
+
 function Test-DockerReady {
-    & docker info *> $null
-    if ($LASTEXITCODE -ne 0) { throw 'Docker is not running. Start Docker Desktop and try again.' }
+    if (-not (Invoke-DockerQuiet info).Ok) { throw 'Docker is not running. Start Docker Desktop and try again.' }
 }
 
 function Test-VolumeExists([string]$Name) {
-    & docker volume inspect $Name *> $null
-    return ($LASTEXITCODE -eq 0)
+    return (Invoke-DockerQuiet volume inspect $Name).Ok
+}
+
+# 'healthy', 'running', 'exited'... or 'missing' when no such container exists.
+function Get-ContainerState([string]$Name) {
+    $result = Invoke-DockerQuiet inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' $Name
+    if (-not $result.Ok) { return 'missing' }
+    return $result.Output
+}
+
+# A setting from .env, overridden by .env.sandbox when that sets it too (the order the sandbox reads them in).
+function Get-EnvValue([string]$Key) {
+    $value = $null
+    foreach ($file in @('.env', '.env.sandbox')) {
+        if (-not (Test-Path $file)) { continue }
+        foreach ($line in Get-Content $file) {
+            if ($line -match "^\s*$Key\s*=\s*(.*)$") {
+                $raw = $Matches[1].Trim()
+                if ($raw -match '^"(.*)"') { $raw = $Matches[1] }
+                elseif ($raw -match "^'(.*)'") { $raw = $Matches[1] }
+                else { $raw = ($raw -replace '\s+#.*$', '').Trim() }
+                $value = $raw
+            }
+        }
+    }
+    return $value
 }
 
 Test-DockerReady
@@ -62,11 +102,18 @@ switch ($Action) {
         if (-not (Test-Path '.env.sandbox')) {
             Write-Warning 'No .env.sandbox: the sandbox uses the SAME database as the live app. Tools that write to the database would write live data. See sandbox.env.example to point it at a copy.'
         }
-        # The local database must be up. This only starts it if it is not already running.
-        $dbState = (& docker inspect -f '{{.State.Health.Status}}' sda-toolbox-db 2>$null)
-        if ($dbState -ne 'healthy') {
-            Write-Host 'Starting the local database first...'
-            Invoke-Compose up -d --no-recreate db
+        # A local database container is only needed when HOST=db. With a database hosted elsewhere nothing is
+        # started here, and the script never looks for a container that was never meant to exist.
+        $dbHost = Get-EnvValue 'HOST'
+        if ($dbHost -eq 'db') {
+            if ((Get-ContainerState 'sda-toolbox-db') -ne 'healthy') {
+                Write-Host 'Starting the local database first...'
+                Invoke-Compose up -d --no-recreate db
+            }
+        } elseif ([string]::IsNullOrWhiteSpace($dbHost)) {
+            Write-Warning 'HOST is not set in .env, so the sandbox does not know which database to use.'
+        } else {
+            Write-Host 'The database is hosted elsewhere (HOST is not "db"), so no local database is started.'
         }
         $build = @('--build')
         if ($Action -eq 'rebuild') { $build = @('--build', '--force-recreate') }

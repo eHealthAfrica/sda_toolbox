@@ -7,6 +7,7 @@ from toolbox.dataops.dip_standardize import entry_text, qc_issues, split_team_co
 from toolbox.exceptions import DataError
 from toolbox.mlos import get_admin_col
 from toolbox.tools import find_column
+from toolbox.utils import timer
 
 
 @dataclass
@@ -17,6 +18,7 @@ class TemplateFields:
     settlement: str
     takeoff: str
     category: str
+    target_pop: str
     households: str
     team: str
     activity_days: str
@@ -115,6 +117,7 @@ def prepare_dip_data(dataset: pd.DataFrame) -> tuple[pd.DataFrame, TemplateField
     take_off_col = find_column(dataset, 'Take off', 'ignore')
     households = find_column(dataset, 'households', 'ignore')
     category_col = find_column(dataset, 'category', 'ignore')
+    tp = find_column(dataset, 'target_population', 'ignore')
 
     fields: TemplateFields = TemplateFields(
         state=state,
@@ -123,6 +126,7 @@ def prepare_dip_data(dataset: pd.DataFrame) -> tuple[pd.DataFrame, TemplateField
         settlement=settlement,
         takeoff=take_off_col,
         category=category_col,
+        target_pop=tp,
         households=households,
         team=team_col,
         activity_days=days_col
@@ -161,6 +165,7 @@ class StandardizedDip:
     ward: str | None
 
 
+@timer(display=True)
 def standardize_dip(
         dataset: pd.DataFrame, day_col: str = None, team_col: str = None, split_teams: bool = True) -> StandardizedDip:
     """Standardize the activity day and team code columns of a DIP.

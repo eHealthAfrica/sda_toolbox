@@ -19,6 +19,7 @@ import type {
   MyTickets, NewTicketInput, TicketConfig, TicketDetail, TicketFilters, TicketPatch, TicketQueue, TicketStats,
 } from '../types/tickets'
 import { recordDataWarning } from '../state/dataWarnings'
+import { trackRequest } from './activity'
 import { getToken, notifyUnauthorized } from './session'
 import type {
   AuthEvent, AuthUser, LoginResponse, NewUserInput, UserPatch, UserWithTemporaryPassword,
@@ -57,9 +58,15 @@ function withAuth(init?: RequestInit): RequestInit {
  */
 async function authFetch(url: string, init?: RequestInit): Promise<Response> {
   const sentToken = getToken() !== null
-  const response = await fetch(url, withAuth(init))
-  if (response.status === 401 && sentToken) notifyUnauthorized()
-  return response
+  // Counted while it is in flight, so the idle sign-out (auth/IdleGuard) never ends a session under a request.
+  const done = trackRequest()
+  try {
+    const response = await fetch(url, withAuth(init))
+    if (response.status === 401 && sentToken) notifyUnauthorized()
+    return response
+  } finally {
+    done()
+  }
 }
 
 export class ApiError extends Error {

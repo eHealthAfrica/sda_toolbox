@@ -35,7 +35,9 @@ def compare_admin_data_ii(record_admin:str, admin_names: list, cutoff: int=80) -
     # rapidfuzz with fuzzywuzzy's defaults (WRatio on lower-cased, punctuation-stripped text): the same choice as
     # fuzzywuzzy's extractBests(limit=1), many times faster.
     match = rf_process.extractOne(
-        record_admin, admin_names, scorer=rf_fuzz.WRatio, processor=rf_utils.default_process, score_cutoff=cutoff)
+        query=record_admin, choices=admin_names, scorer=rf_fuzz.WRatio,
+        processor=rf_utils.default_process, score_cutoff=cutoff
+    )
 
     if not match:
         return record_admin
@@ -91,7 +93,7 @@ def standardize_admin(dataset: gpd.GeoDataFrame | pd.DataFrame, admin: AdminColu
 
 def standardize_admin_records_to_boundary(dataset: pd.DataFrame, admin: AdminColumns, boundary: pd.DataFrame) -> pd.DataFrame:
     logging.info('Standardize Admin Records')
-    dataset = standardize_admin(dataset, admin)
+    # dataset = standardize_admin(dataset, admin)
 
     # 'State*LGA' and 'State*LGA*Ward' keys are built with zip + f-strings instead of row-wise apply: the same strings
     # (a blank still becomes 'nan'), without building a Series per row. The boundary is no longer modified.
@@ -112,7 +114,7 @@ def standardize_admin_records_to_boundary(dataset: pd.DataFrame, admin: AdminCol
 
     ward_keys = [f"{lga}*{ward}" for lga, ward in zip(lga_keys, dataset[admin.ward])]
     ward_renamer = {
-        ward: compare_admin_data_ii(ward, wards_by_lga.get(ward.rsplit('*', 1)[0], boundary_wards))
+        ward: compare_admin_data_ii(ward, wards_by_lga.get(ward.rsplit('*', 1)[0], boundary_wards), 90)
         for ward in dict.fromkeys(ward_keys)}
 
     dataset[admin.ward] = [ward_renamer[ward].split('*')[-1] for ward in ward_keys]

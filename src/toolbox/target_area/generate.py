@@ -9,18 +9,17 @@ from tqdm import tqdm
 import geopandas as gpd
 
 from toolbox.utils import timer
+from toolbox.models import Policy
 from toolbox.configs import CONFIG
 from toolbox.access import ReadDBData
-from toolbox.models import Policy
 from toolbox.exceptions import DataError
 from toolbox.spatial_mgr import GeomColumns
-from toolbox.mlos.transformers.common import standardize_attribute_values
 from toolbox.target_area import GeneratorDatasets, preview_settlements
 from toolbox.target_area.run_summary import (
     SkippedState, skip_reason, skipped_summary_text, resolve_run_states, planned_match
 )
-from toolbox.target_area.v1.voronoi import build_state_voronoi
-from toolbox.target_area.v1.gridded import build_settlement_grids
+from toolbox.target_area.voronoi import build_state_voronoi
+from toolbox.target_area.gridded import build_settlement_grids
 from toolbox.dataops import target_area as ta_checks
 from toolbox.mlos import MLoSAttributes, AdminColumns, detect_unique_admin_field, construct_new_unique
 
@@ -53,7 +52,8 @@ def generate_ta_datasets(gen_ds: GeneratorDatasets, columns: list[str], state: s
         gen_ds.boundary_data,
         gen_ds.unique_column,
         state,
-        columns
+        columns,
+        gen_ds.buildings_data,
     )
 
     logging.info(f"Generating Gridded TA Datasets for {state}")
@@ -277,17 +277,22 @@ def generate_settlement_target_area(settlements: gpd.GeoDataFrame, planned_list:
 
 
 if __name__ == '__main__':
-    folder = r"C:\Workspace\NEOC\NIPDs\NOV ROUND\TA"
+    folder = r"C:\Workspace\NEOC\NIPDs\DEC ROUND\TA"
     from toolbox.spatial_mgr import  convert_to_geodata
-    settlement_df = pd.read_csv(fr"C:\Users\enyinnaya.nwaiwu\Downloads\For_TA_Generation.csv")
-    planned_settlement_df =  pd.read_excel(fr"{folder}\Target Area Planned Settlements.xlsx")
-    settlement_df = settlement_df.loc[settlement_df['state_name']=='Kebbi']
 
-    settlements_data = convert_to_geodata(settlement_df, GeomColumns('latitude', 'longitude'))
-    planned_settlements = convert_to_geodata(planned_settlement_df, GeomColumns('latitude', 'longitude'))
+    settlement_df = pd.read_excel(fr"{folder}\Complete Settlements for TA.xlsx")
+    planned_settlement_df =  pd.read_excel(fr"{folder}\Planned Settlements for TA.xlsx")
+    settlement_df = settlement_df.loc[settlement_df['state_name']=='Adamawa']
+
+    mlos_geom = GeomColumns.get_geom_cols(settlement_df, True)
+    subset_geom= GeomColumns.get_geom_cols(planned_settlement_df, True)
+
+    settlements_data = convert_to_geodata(settlement_df, mlos_geom)
+    planned_settlements = convert_to_geodata(planned_settlement_df, subset_geom)
 
     ta_ds = generate_settlement_target_area(settlements_data, planned_settlements, Identifier.uuid)
     extent, gridded_ta, extent_subset, gridded_ta_subset = ta_ds.voronoi, ta_ds.gridded_ta, ta_ds.voronoi_subset, ta_ds.gridded_ta_subset
+
     extent.to_file(f"{folder}\\target_area.gpkg", driver='GPKG', layer="settlement_extent")
     gridded_ta.to_file(f"{folder}\\target_area.gpkg", driver='GPKG', layer="gridded_settlement_extent")
 

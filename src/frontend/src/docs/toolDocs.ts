@@ -615,7 +615,7 @@ export const TOOL_DOCS: ToolDoc[] = [
       { name: 'MLoS file', required: true, detail: '.csv, .xlsx or .xls.' },
       { name: 'Level', required: true, detail: 'State, LGA or Ward.' },
     ],
-    outputs: ['An Excel workbook with one sheet per unit, with drop-down lists for the preset columns (accessibility, habitational status, day of activity and so on).', 'On the page: title cards, a chart of settlements per unit and a preview.'],
+    outputs: ['An Excel workbook with one sheet per unit. If the uploaded workbook has data-validation rules (drop-downs, dependent drop-downs, number limits), every sheet gets exactly those rules, with the lists and named ranges they use copied in as hidden sheets. Otherwise the preset columns (accessibility, habitational status, day of activity and so on) get the standard drop-down lists.', 'On the page: title cards, a chart of settlements per unit and a preview.'],
     tables: [],
     notes: ['Works entirely from the file you upload; the database is not used.'],
   },

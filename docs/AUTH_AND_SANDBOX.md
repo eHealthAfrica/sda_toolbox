@@ -66,3 +66,23 @@ needs its own `users` table: take it with the data, or run `scripts/auth_postgre
 
 `.\scripts\sandbox.ps1 down` stops it and keeps its data; `reset` also deletes the sandbox's own job data. Neither
 touches the live app, its data or the database.
+
+## Signing out when idle
+
+The browser signs a person out after 30 minutes with no input (`FRONTEND_IDLE_MINUTES`, built into the frontend; 0 turns
+it off). One minute before, a "Still there?" dialog counts down, and a click or key press keeps the session.
+
+- **A run under way is never interrupted.** While a tool is running (the job tracker shows it active) or a request is
+  still in flight, the idle clock is held. When the run finishes, a fresh idle interval starts, so the result is still
+  on screen when the person comes back.
+- **Lock screens and sleep.** The check compares clock times, so it stays right when the browser slows a background
+  tab. When the tab is shown again, and the person has been away longer than the limit with nothing running, they are
+  signed out at once, and moving the mouse does not bring the session back.
+- **Several tabs** share one idle clock (the `toolbox.activity` key in the browser's local storage): working in one
+  keeps the others signed in.
+- **A browser closed overnight.** On start-up a session whose last activity is older than the limit is ended on the
+  server too, and the sign-in screen says why. The server's own limit (`AUTH_SESSION_HOURS`, 12 by default, extended
+  by every request including background refreshes) only matters for a browser that never comes back.
+- **A tab reloaded by the browser mid-run.** Browsers discard background tabs (Chrome: Memory Saver; Edge: Sleeping
+  tabs). That drops the request in flight, which the app cannot prevent. The page names the run that was cut off the
+  next time it loads. To stop it, add this site to the browser's "always keep these sites active" list.

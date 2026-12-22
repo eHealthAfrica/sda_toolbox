@@ -11,7 +11,8 @@ A ticket the person may not see answers "not found", the same as one that does n
 Priority is stored as a rank (0 = most urgent); the label comes from the scheme in use (see config.py).
 Tickets of the sandbox and of the live app are kept apart by `source`, as sessions are.
 A ticket can also have an Asana subtask (see asana.py). It is made in the background, and its link is kept on the
-ticket for administrators only.
+ticket for administrators only. Every reply on a ticket (the reporter's and the support team's, not an internal
+note) is also posted as a comment on that subtask; replies sent before the subtask existed are posted when it is made.
 """
 import re
 import threading
@@ -206,13 +207,28 @@ def _note_asana(ticket_id: int, text: str, actor: Optional[dict] = None) -> None
         _add_event(conn, ticket_id, 'note', actor or _ASANA_ACTOR, text, internal=True)
 
 
+def _public_replies(conn, ticket_id: int, requester: str) -> list[tuple[str, bool, str]]:
+    """The replies a reporter can see, oldest first, as (who, from the reporter, text). Internal notes, status changes
+    and the like are not replies."""
+    rows = conn.execute(
+        "SELECT actor, actor_name, body FROM ticket_events WHERE ticket_id = ? AND kind = 'comment' AND internal = 0 "
+        'ORDER BY at, id', (ticket_id,)).fetchall()
+    return [(r['actor_name'] or r['actor'], r['actor'] == requester, r['body']) for r in rows]
+
+
 def _save_asana(ticket_id: int, gid: str, url: str, actor: Optional[dict] = None, problems: str = '') -> None:
-    """Keep the link, and say in the activity what was made and anything on the board that could not be filled."""
+    """Keep the link, and say in the activity what was made and anything on the board that could not be filled. Replies
+    already sent on the ticket (the subtask did not exist yet) are posted on it now."""
     with store.connect() as conn:
         conn.execute('UPDATE tickets SET asana_gid = ?, asana_url = ? WHERE id = ?', (gid, url or None, ticket_id))
         _add_event(conn, ticket_id, 'note', actor or _ASANA_ACTOR,
                    'Asana task created' + (f': {url}' if url else '') + (f'. Could not set {problems}' if problems else ''),
                    internal=True)
+        row = _row(conn, ticket_id)
+        earlier = _public_replies(conn, ticket_id, row['requester'])
+        public = _public(row, _now(), admin=False)
+    if earlier:
+        asana.reply_posted(gid, public, earlier, lambda message: _note_asana(ticket_id, message))
 
 
 def _start_asana(ticket_id: int, public: dict) -> None:
@@ -517,4 +533,11 @@ def add_comment(user: dict, number, body, internal: bool = False) -> dict:
         row = _row(conn, row['id'])
     if post:
         notify.ticket_changed(_public(row, now, admin=False), post)
+    asana_gid = _asana_of(row)[0]
+    if asana_gid and not internal:
+        # The reply also goes on the Asana task, said as who wrote it (Asana shows the token's owner as the author).
+        asana.reply_posted(
+            asana_gid, _public(row, now, admin=False),
+            [(user.get('name') or user.get('username', ''), row['requester'] == user.get('username'), body)],
+            lambda message: _note_asana(row['id'], message))
     return get_ticket(user, number)

@@ -207,7 +207,7 @@ def review_validation(review_data_map: dict[str, pd.DataFrame], fields: Template
 
 def validate_daily_implementation_plan(
         dip: pd.DataFrame,
-        team_distribution: pd.DataFrame=None,
+        team_distribution: pd.DataFrame | None,
         referred:bool=False) -> tuple[dict[str, pd.DataFrame], TemplateFields] | dict[str, pd.DataFrame]:
 
     std_dip, fields = prepare_dip_data(dip)
@@ -233,6 +233,6 @@ def validate_daily_implementation_plan(
 
 if __name__ == '__main__':
     folder = r"C:\\Workspace\\MLoS\\PLANFELD\\MICROPLANS\\APRIL 2026"
-    dip_df: pd.DataFrame = pd.read_csv(f'{folder}\\NIPDS April Round Compiled DIP.csv')
+    dip_df: pd.DataFrame = pd.read_excel(f'{folder}\\NIPDS April Round Compiled DIP_standardized.xlsx')
     distribution_data: pd.DataFrame = pd.read_excel(f"{folder}\\Kebbi April Round Team Distribution.xlsx")
     res = validate_daily_implementation_plan(dip_df, distribution_data, True)

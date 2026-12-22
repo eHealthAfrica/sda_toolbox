@@ -10,7 +10,7 @@ from toolbox.utils import logger
 from toolbox.access import read_mgr
 from toolbox.access.export_mgr import add_to_archive
 from toolbox.utils.offload import run_heavy
-from toolbox.target_area.v1.generate import generate_settlement_target_area, TADatasets, Identifier
+from toolbox.target_area.generate import generate_settlement_target_area, TADatasets, Identifier
 from toolbox.target_area.run_summary import SUMMARY_HEADER, summary_header_value
 from toolbox.target_area.buffer_target_area import generate_buffer_target_area
 from toolbox.dataops import target_area as ta_checks

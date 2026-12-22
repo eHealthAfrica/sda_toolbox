@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { CSSProperties } from 'react'
 import type { ContactRecord } from '../../types/contactAnalysis'
 import type { DetectedColumns } from '../../utils/columns'
@@ -6,6 +6,18 @@ import { cellText } from '../../utils/contactAggregate'
 import { COVERAGE_COLORS, UNKNOWN_COLOR, getContactCountColor } from '../../utils/colors'
 import type { SettlementCoverageCategory } from '../../types/contactAnalysis'
 import Pager from '../common/Pager'
+
+// What the list reports up when its own State/LGA/Ward/Contacts filters narrow it: the settlements that pass,
+// the value of each filter, and a short label per active filter. The page uses it to keep the charts, the map and
+// the cards in step with the list.
+export interface ContactListFilterReport {
+  records: ContactRecord[]
+  state: string | null
+  lga: string | null
+  ward: string | null
+  contact: number | null
+  labels: string[]
+}
 
 interface ContactSettlementListTableProps {
   records: ContactRecord[]
@@ -18,6 +30,9 @@ interface ContactSettlementListTableProps {
   // shadow/padding) — used when a parent (TabbedPanel) already supplies one
   // shared frame for this and a sibling view (see ContactAnalysisPage.tsx).
   bare?: boolean
+  // Called whenever the list's own filters change (null = none active, and also when the list is closed).
+  // Pass a stable function.
+  onFilteredChange?: (report: ContactListFilterReport | null) => void
 }
 
 const PAGE_SIZE = 20
@@ -93,6 +108,7 @@ export default function ContactSettlementListTable({
   contactProportionColumn = 'contact_proportion',
   coverageColumn = 'coverage',
   bare,
+  onFilteredChange,
 }: ContactSettlementListTableProps) {
   const [page, setPage] = useState(0)
   const [filterState, setFilterState] = useState<string | null>(null)
@@ -144,6 +160,31 @@ export default function ContactSettlementListTable({
   )
 
   const hasActiveFilter = filterState || filterLga || filterWard || filterContact !== null
+
+  useEffect(() => {
+    if (!onFilteredChange) return
+    if (!hasActiveFilter) {
+      onFilteredChange(null)
+      return
+    }
+    const labels = [
+      filterState ? `State: ${filterState}` : null,
+      filterLga ? `LGA: ${filterLga}` : null,
+      filterWard ? `Ward: ${filterWard}` : null,
+      filterContact !== null ? `Contacts: ${filterContact} of ${maxContact}` : null,
+    ].filter((label): label is string => label !== null)
+    onFilteredChange({
+      records: filteredRecords,
+      state: filterState,
+      lga: filterLga,
+      ward: filterWard,
+      contact: filterContact,
+      labels,
+    })
+  }, [onFilteredChange, hasActiveFilter, filteredRecords, filterState, filterLga, filterWard, filterContact, maxContact])
+
+  // The filters live in this component, so closing it (switching to the Map tab) clears them; tell the page.
+  useEffect(() => () => onFilteredChange?.(null), [onFilteredChange])
 
   function handleStateChange(value: string) {
     setFilterState(value || null)

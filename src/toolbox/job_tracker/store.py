@@ -1,13 +1,15 @@
 import logging
 import os
 import sqlite3
+import tempfile
+import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Optional
 
 from toolbox.utils import workspace
-from toolbox.job_tracker import alerts, incidents, stats
+from toolbox.job_tracker import alerts, incidents, pg, stats
 
 # What this is: a small, deliberately separate SQLite store that persists
 # the Dashboard's Active/Completed/Failed job history server-side, so it
@@ -34,6 +36,12 @@ from toolbox.job_tracker import alerts, incidents, stats
 # schema change is applied by _migrate() below, which adds only the columns
 # an existing jobs.sqlite3 is missing, so upgrading never needs a manual
 # step and never loses history.
+#
+# Where the history lives: in these SQLite files (local development, tests), or in the same Postgres database the
+# rest of the app uses, so a hosted copy of the app keeps its history across redeploys without a persistent
+# volume. pg.py decides which (JOBS_BACKEND, else an explicit JOBS_DB_PATH, else the database settings). The
+# tables carry an `env` column (`live` or `sandbox`, from APP_ENV) so two copies of the app that share one
+# database never count each other's runs. scripts/jobs_postgres.sql creates the Postgres tables.
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +68,13 @@ def _resolve_db_path() -> str:
     if override:
         os.makedirs(os.path.dirname(override) or '.', exist_ok=True)
         return override
-    return os.path.join(_default_data_dir(), 'jobs.sqlite3')
+    try:
+        return os.path.join(_default_data_dir(), 'jobs.sqlite3')
+    except OSError:
+        # A read-only image with no data folder. Only the SQLite fallback needs a file, so use a scratch one.
+        scratch = os.path.join(tempfile.gettempdir(), 'sda-toolbox-data')
+        os.makedirs(scratch, exist_ok=True)
+        return os.path.join(scratch, 'jobs.sqlite3')
 
 
 DB_PATH = _resolve_db_path()
@@ -134,6 +148,11 @@ _NEW_JOB_COLUMNS = {
     'username': 'TEXT',
 }
 
+# `env` says which copy of the app wrote a row. A SQLite file belongs to one copy, so it is always 'live' there;
+# the column is kept so the same queries run on both databases.
+_ENV_COLUMN = "TEXT NOT NULL DEFAULT 'live'"
+_ENV_TABLES = ('jobs', 'incidents', 'alerts_sent')
+
 _JOB_COLUMNS = (
     'id, tool, label, method, path, status, status_code, started_at, ended_at, duration_ms, error, '
     'error_category, error_type, error_detail, traceback_hash, stage, source, input_bytes, data_warning, username'
@@ -141,7 +160,7 @@ _JOB_COLUMNS = (
 
 
 @contextmanager
-def _connect():
+def _connect_sqlite():
     # A fresh short-lived connection per call rather than one long-lived
     # module-level connection — sqlite3 connections aren't safe to share
     # across threads by default, and FastAPI runs sync code (this module is
@@ -160,8 +179,23 @@ def _connect():
         conn.close()
 
 
+@contextmanager
+def _connect():
+    """A transaction on whichever database holds the history: committed when the block ends, rolled back if it
+    raises."""
+    if pg.use_postgres():
+        _ensure_postgres()
+        with pg.connect() as conn:
+            yield conn
+    else:
+        with _connect_sqlite() as conn:
+            yield conn
+
+
 # Public name for the other modules in this package (health.py).
 connect = _connect
+
+_PROCESS_STARTED = datetime.now(timezone.utc).isoformat()
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
@@ -178,6 +212,15 @@ def _migrate(conn: sqlite3.Connection) -> None:
             if 'duplicate column' not in str(exc).lower():
                 raise
 
+    for table in _ENV_TABLES:
+        if 'env' not in {row[1] for row in conn.execute(f'PRAGMA table_info({table})')}:
+            try:
+                conn.execute(f'ALTER TABLE {table} ADD COLUMN env {_ENV_COLUMN}')
+            except sqlite3.OperationalError as exc:
+                if 'duplicate column' not in str(exc).lower():
+                    raise
+    conn.execute('CREATE INDEX IF NOT EXISTS idx_jobs_env_started ON jobs(env, started_at)')
+    conn.execute('CREATE INDEX IF NOT EXISTS idx_incidents_env_status ON incidents(env, status)')
     conn.execute('CREATE INDEX IF NOT EXISTS idx_jobs_tool_started ON jobs(tool, started_at)')
     conn.execute('CREATE INDEX IF NOT EXISTS idx_jobs_category ON jobs(error_category)')
     conn.execute('CREATE INDEX IF NOT EXISTS idx_jobs_client_job_id ON jobs(client_job_id)')
@@ -200,8 +243,66 @@ def _migrate(conn: sqlite3.Connection) -> None:
     )
 
 
+# ------------------------------------------------------------------ Postgres
+# The same tables as scripts/jobs_postgres.sql, for a database where nobody made them yet. Timestamps stay text
+# in UTC ISO form because the code compares and sorts them as text.
+_PG_STATEMENTS = (
+    """CREATE TABLE IF NOT EXISTS jobs (
+        id TEXT PRIMARY KEY, tool TEXT NOT NULL, label TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL,
+        status TEXT NOT NULL, status_code INTEGER, client_host TEXT, started_at TEXT NOT NULL, ended_at TEXT,
+        duration_ms INTEGER, error TEXT, error_category TEXT, error_type TEXT, error_detail TEXT,
+        traceback_hash TEXT, stage TEXT, source TEXT NOT NULL DEFAULT 'user', input_bytes BIGINT,
+        data_warning TEXT, client_job_id TEXT, username TEXT, env TEXT NOT NULL DEFAULT 'live')""",
+    """CREATE TABLE IF NOT EXISTS incidents (
+        id TEXT PRIMARY KEY, tool TEXT NOT NULL, title TEXT NOT NULL, severity TEXT NOT NULL DEFAULT 'sev3',
+        status TEXT NOT NULL DEFAULT 'open', error_category TEXT, traceback_hash TEXT, opened_at TEXT NOT NULL,
+        acknowledged_at TEXT, resolved_at TEXT, resolved_by TEXT, resolution TEXT, runbook TEXT,
+        failure_count INTEGER NOT NULL DEFAULT 1, first_job_id TEXT, last_job_id TEXT,
+        env TEXT NOT NULL DEFAULT 'live')""",
+    """CREATE TABLE IF NOT EXISTS alerts_sent (
+        id BIGSERIAL PRIMARY KEY, rule TEXT NOT NULL, tool TEXT NOT NULL DEFAULT '', key TEXT NOT NULL DEFAULT '',
+        severity TEXT NOT NULL, sent_at TEXT NOT NULL, channels TEXT NOT NULL DEFAULT '', summary TEXT,
+        env TEXT NOT NULL DEFAULT 'live')""",
+    'CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status)',
+    'CREATE INDEX IF NOT EXISTS idx_jobs_started_at ON jobs(started_at)',
+    'CREATE INDEX IF NOT EXISTS idx_jobs_tool_started ON jobs(tool, started_at)',
+    'CREATE INDEX IF NOT EXISTS idx_jobs_category ON jobs(error_category)',
+    'CREATE INDEX IF NOT EXISTS idx_jobs_client_job_id ON jobs(client_job_id)',
+    'CREATE INDEX IF NOT EXISTS idx_jobs_env_started ON jobs(env, started_at)',
+    'CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status)',
+    'CREATE INDEX IF NOT EXISTS idx_incidents_env_status ON incidents(env, status)',
+    'CREATE INDEX IF NOT EXISTS idx_alerts_sent_lookup ON alerts_sent(rule, tool, key, sent_at)',
+)
+
+_pg_ready = False
+_pg_lock = threading.RLock()
+
+
+def _ensure_postgres() -> None:
+    """Check the tables once per process (creating any that are missing), then sweep the jobs a restart left
+    'active'. If the database cannot be reached this raises, and the next call tries again."""
+    global _pg_ready
+    if _pg_ready:
+        return
+    with _pg_lock:
+        if _pg_ready:
+            return
+        pg.ensure_tables(_ENV_TABLES, _PG_STATEMENTS, 'job tracker')
+        _pg_ready = True
+        try:
+            _reconcile_stale_active_jobs()
+        except Exception:
+            logger.exception('job tracker: could not sweep the jobs left active by the last run')
+
+
 def init_db() -> None:
-    with _connect() as conn:
+    if pg.use_postgres():
+        try:
+            _ensure_postgres()
+        except Exception:
+            logger.exception('job tracker: could not reach the database at start-up; it will try again on first use')
+        return
+    with _connect_sqlite() as conn:
         conn.executescript(_SCHEMA)
         _migrate(conn)
 
@@ -220,13 +321,20 @@ def _reconcile_stale_active_jobs() -> None:
     # on the Reliability page but excluded by default (see classify.py): it
     # does not count against the success rate and opens no incident, because
     # a restart says nothing about whether the tool itself works.
+    #
+    # In Postgres the history is shared, so the sweep is limited to this copy of the app (`env`) and to jobs that
+    # started before this process did: a second instance that is already running its own jobs keeps them.
     now = datetime.now(timezone.utc).isoformat()
+    where, extra = "status = 'active' AND env = ?", [pg.app_env()]
+    if pg.use_postgres():
+        where += ' AND started_at <= ?'
+        extra.append(_PROCESS_STARTED)
     with _connect() as conn:
-        stale_ids = [row[0] for row in conn.execute("SELECT id FROM jobs WHERE status = 'active'")]
+        stale_ids = [row[0] for row in conn.execute(f'SELECT id FROM jobs WHERE {where}', extra)]
         conn.execute(
             "UPDATE jobs SET status = 'failed', ended_at = ?, error = ?, error_category = 'interrupted', "
-            "error_type = 'Interrupted' WHERE status = 'active'",
-            (now, 'interrupted — backend restarted or crashed while this job was running'),
+            f"error_type = 'Interrupted' WHERE {where}",
+            (now, 'interrupted — backend restarted or crashed while this job was running', *extra),
         )
     for job_id in stale_ids:
         _update_incidents(job_id)
@@ -247,8 +355,10 @@ def _update_incidents(job_id: str) -> None:
         alerts.handle_incident_event(event)
 
 
+logger.warning('job tracker: history is kept in %s', pg.describe())
 init_db()
-_reconcile_stale_active_jobs()
+if not pg.use_postgres():
+    _reconcile_stale_active_jobs()
 
 
 def start_job(
@@ -267,9 +377,9 @@ def start_job(
     with _connect() as conn:
         conn.execute(
             'INSERT INTO jobs (id, tool, label, method, path, status, client_host, started_at, source, input_bytes, '
-            'client_job_id, username) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            'client_job_id, username, env) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             (job_id, tool, label, method, path, 'active', client_host, started_at, source, input_bytes, client_job_id,
-             username),
+             username, pg.app_env()),
         )
     return job_id
 
@@ -279,7 +389,8 @@ def get_status_by_client_id(client_job_id: str) -> Optional[str]:
     this id, or None when no such run has been recorded (yet)."""
     with _connect() as conn:
         row = conn.execute(
-            'SELECT status FROM jobs WHERE client_job_id = ? ORDER BY started_at DESC LIMIT 1', (client_job_id,)
+            'SELECT status FROM jobs WHERE client_job_id = ? AND env = ? ORDER BY started_at DESC LIMIT 1',
+            (client_job_id, pg.app_env())
         ).fetchone()
     return row[0] if row else None
 
@@ -290,7 +401,8 @@ def get_run_by_client_id(client_job_id: str) -> Optional[dict]:
     `stage` is the last thing the tool reported with report_stage()."""
     with _connect() as conn:
         row = conn.execute(
-            'SELECT status, stage FROM jobs WHERE client_job_id = ? ORDER BY started_at DESC LIMIT 1', (client_job_id,)
+            'SELECT status, stage FROM jobs WHERE client_job_id = ? AND env = ? ORDER BY started_at DESC LIMIT 1',
+            (client_job_id, pg.app_env())
         ).fetchone()
     return {'status': row[0], 'stage': row[1]} if row else None
 
@@ -336,7 +448,7 @@ def finish_job(
 
 def get_summary() -> dict:
     with _connect() as conn:
-        rows = conn.execute('SELECT status, COUNT(*) FROM jobs GROUP BY status').fetchall()
+        rows = conn.execute('SELECT status, COUNT(*) FROM jobs WHERE env = ? GROUP BY status', (pg.app_env(),)).fetchall()
     counts = {'active': 0, 'completed': 0, 'failed': 0}
     for status, count in rows:
         if status in counts:
@@ -354,7 +466,7 @@ def get_recent(
     has_warning: bool = False,
 ) -> list[dict]:
     limit = max(1, min(limit, 200))
-    where, params = [], []
+    where, params = ['env = ?'], [pg.app_env()]
     for column, value in (('status', status), ('tool', tool), ('error_category', category), ('source', source)):
         if value:
             where.append(f'{column} = ?')

@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react'
 import { useAuth } from './AuthContext'
+import ErrorBoundary from './ErrorBoundary'
 import ForcedPasswordChange from './ForcedPasswordChange'
+import IdleGuard from './IdleGuard'
 import LoginPage from './LoginPage'
 import './auth.css'
 
@@ -13,6 +15,18 @@ export default function AuthGate({ children }: { children: ReactNode }) {
   const { status, user } = useAuth()
   if (status === 'loading') return <div className="auth-loading" role="status">Checking your session…</div>
   if (status === 'signedOut' || !user) return <LoginPage />
-  if (user.must_change_password) return <ForcedPasswordChange />
-  return <>{children}</>
+  if (user.must_change_password) {
+    return (
+      <>
+        <ForcedPasswordChange />
+        <IdleGuard />
+      </>
+    )
+  }
+  return (
+    <>
+      <ErrorBoundary>{children}</ErrorBoundary>
+      <IdleGuard />
+    </>
+  )
 }

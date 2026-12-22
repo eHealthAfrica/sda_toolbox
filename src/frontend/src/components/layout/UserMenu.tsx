@@ -4,8 +4,8 @@ import { useAuth } from '../../auth/AuthContext'
 import ChangePasswordForm from '../../auth/ChangePasswordForm'
 import '../../auth/auth.css'
 
-function initials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean)
+function initials(name: string | null | undefined): string {
+  const parts = (name ?? '').trim().split(/\s+/).filter(Boolean)
   if (parts.length === 0) return '?'
   const first = parts[0][0]
   const last = parts.length > 1 ? parts[parts.length - 1][0] : ''
@@ -46,6 +46,7 @@ export default function UserMenu() {
   }, [changing])
 
   if (!user) return null
+  const shownName = user.name || user.username
 
   return (
     <div className="user-menu" ref={rootRef}>
@@ -55,19 +56,19 @@ export default function UserMenu() {
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
         aria-haspopup="menu"
-        aria-label={`Account menu for ${user.name}`}
-        title={user.name}
+        aria-label={`Account menu for ${shownName}`}
+        title={shownName}
       >
-        <span className="user-menu__avatar" aria-hidden="true">{initials(user.name)}</span>
-        <span className="user-menu__name">{user.name}</span>
+        <span className="user-menu__avatar" aria-hidden="true">{initials(shownName)}</span>
+        <span className="user-menu__name">{shownName}</span>
       </button>
 
       {open && (
         <div className="user-menu__panel" role="menu">
           <div className="user-menu__who">
-            <div className="user-menu__who-name">{user.name}</div>
+            <div className="user-menu__who-name">{shownName}</div>
             <div className="user-menu__who-email">{user.username}</div>
-            <span className="user-menu__role">{ROLE_LABELS[user.role]}</span>
+            <span className="user-menu__role">{ROLE_LABELS[user.role] ?? user.role}</span>
           </div>
           <button
             type="button"

@@ -90,14 +90,17 @@ def prepare_ta_grids(voronoi: gpd.GeoDataFrame, profile: Literal['BUA', 'NON-BUA
 def review_grids(state_grids: gpd.GeoDataFrame, unique_col: str):
     """Review Grid Cells against building count based on threshold"""
     reviewed_grids = []
-    for _, grid_group in tqdm(state_grids.groupby(unique_col), desc='Assessing Each Settlement Grids', unit=' Settlements'):
+    for gid, grid_group in tqdm(state_grids.groupby(unique_col), desc='Assessing Each Settlement Grids', unit=' Settlements'):
         assessed_grids = review_grids_by_building_class(grid_group)
         reviewed_grids.append(assessed_grids)
 
     approved_grids: gpd.GeoDataFrame =  pd.concat(reviewed_grids, ignore_index=True)
     approved_grids.sort_values(by=[unique_col, 'rowid', 'building_count'], ascending=True, inplace=True)
-    approved_grids.drop_duplicates(subset=['rowid'], inplace=True)
+    approved_grids.drop_duplicates(subset=['geometry'], inplace=True)
     approved_grids.drop(columns=["status"], inplace=True)
+    # Number the kept grids 1..n in their sorted order (the index still holds the positions from before the sort).
+    approved_grids.reset_index(drop=True, inplace=True)
+    approved_grids['rowid'] = approved_grids.index + 1
 
     logging.info(f"Total Grids that Overlap Buildings: {len(approved_grids):,}")
     return approved_grids
@@ -105,7 +108,6 @@ def review_grids(state_grids: gpd.GeoDataFrame, unique_col: str):
 
 @timer
 def build_settlement_grids(state_voronoi: gpd.GeoDataFrame, footprint: gpd.GeoDataFrame, grids: gpd.GeoDataFrame, unique_col: str)-> gpd.GeoDataFrame:
-
     logging.info("Generating Grids...")
     default_grids: gpd.GeoDataFrame = prepare_ta_grids(state_voronoi, 'NON-BUA', grids)
     built_up_grids: gpd.GeoDataFrame = prepare_ta_grids(state_voronoi, 'BUA', grids)

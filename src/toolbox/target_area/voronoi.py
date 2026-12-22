@@ -6,7 +6,7 @@ from toolbox.utils import timer
 from toolbox.configs import CONFIG
 from toolbox.mlos import AdminColumns
 from toolbox.spatial_mgr import SpatialOps, convert_to_geodata, GeomColumns
-from toolbox.target_area import create_tesselation_polygon, check_admin, fallback_voronoi
+from toolbox.target_area import create_tesselation_polygon, check_admin, fallback_voronoi, fallback_voronoi_approach
 
 
 def clip_to_boundary(raw_voronoi: gpd.GeoDataFrame, boundary: gpd.GeoDataFrame):
@@ -69,7 +69,8 @@ def overlay_against_extent(voronoi_data: gpd.GeoDataFrame, extent_data: gpd.GeoD
 
 @timer
 def build_state_voronoi(settlements: gpd.GeoDataFrame, grid3_extent: gpd.GeoDataFrame, boundary: gpd.GeoDataFrame,
-                        unique_column: str, state_name: str, required_columns: list[str]) -> gpd.GeoDataFrame:
+                        unique_column: str, state_name: str, required_columns: list[str],
+                        buildings: gpd.GeoDataFrame = None) -> gpd.GeoDataFrame:
 
     logging.info(f'Generating Settlement Voronoi for {state_name}...')
     SpatialOps.check_and_match_projection(boundary, settlements)
@@ -93,19 +94,15 @@ def build_state_voronoi(settlements: gpd.GeoDataFrame, grid3_extent: gpd.GeoData
     if settlement_voronoi[unique_column].nunique() < len(settlements):
         voronoi_ids = settlement_voronoi[unique_column].tolist()
         missing_settlements = settlements.loc[~settlements[unique_column].isin(voronoi_ids)]
-        missing_voronoi = fallback_voronoi(missing_settlements)
-        own_cells = state_voronoi[[unique_column, 'geometry']].rename(columns={unique_column: '_cell_id'})
-        own_pieces = gpd.overlay(missing_voronoi, own_cells, how='intersection')
-        own_pieces = own_pieces.loc[own_pieces[unique_column] == own_pieces['_cell_id']].drop(columns='_cell_id')
-        plain = missing_voronoi.loc[~missing_voronoi[unique_column].isin(own_pieces[unique_column])]
-        missing_voronoi = pd.concat([own_pieces, plain], ignore_index=True)
-        missing_voronoi['type'] = 'DEFAULT'
+        # From the buildings around each point, else a buffer; either way cut to the settlement's own cell.
+        missing_voronoi = fallback_voronoi_approach(missing_settlements, unique_column, state_voronoi, buildings)
         settlement_voronoi = pd.concat([settlement_voronoi, missing_voronoi], ignore_index=True)
 
     settlement_voronoi.drop_duplicates(subset=unique_column, keep='first', inplace=True)
     keep_cols = required_columns + ["geometry"]
     settlement_voronoi = settlement_voronoi[[c for c in keep_cols if c in settlement_voronoi.columns]]
 
+    settlement_voronoi["area_sqm"] = settlement_voronoi.geometry.area.round(3)
     return settlement_voronoi
 
 

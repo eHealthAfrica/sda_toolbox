@@ -391,7 +391,7 @@ class TestCampaignRoutes(Responsive):
         route = load_route(
             'apps/campaign/target_area.py',
             **{'toolbox.access': dict(read_mgr=SimpleNamespace(read_dataset=serving(FRAME))),
-               'toolbox.target_area.v1.generate': dict(generate_settlement_target_area=slow(dataset))})
+               'toolbox.target_area.generate': dict(generate_settlement_target_area=slow(dataset))})
         result = self.check(lambda: route.generate_target_area(upload(), None, None))
         self.assertIsInstance(result, Streaming)
         self.assertEqual(result.kwargs['media_type'], 'application/x-zip-compressed')
@@ -402,7 +402,7 @@ class TestCampaignRoutes(Responsive):
             'apps/campaign/target_area.py',
             **{'toolbox.access': dict(read_mgr=SimpleNamespace(read_dataset=serving(FRAME))),
                'toolbox.access.export_mgr': dict(add_to_archive=lambda *a, **k: time.sleep(SLOW / 2)),
-               'toolbox.target_area.v1.generate': dict(generate_settlement_target_area=lambda *a: dataset)})
+               'toolbox.target_area.generate': dict(generate_settlement_target_area=lambda *a: dataset)})
         self.check(lambda: route.generate_target_area(upload(), None, None))
 
     def test_buffer_target_area_route_and_library(self):
@@ -422,7 +422,7 @@ class TestCampaignRoutes(Responsive):
         route = load_route(
             'apps/campaign/target_area.py',
             **{'toolbox.access': dict(read_mgr=SimpleNamespace(read_dataset=serving(FRAME))),
-               'toolbox.target_area.v1.generate': dict(generate_settlement_target_area=slow(dataset))})
+               'toolbox.target_area.generate': dict(generate_settlement_target_area=slow(dataset))})
         result = self.check(lambda: route.generate_target_area(upload(), None, None))
         self.assertEqual(result.kwargs['headers']['X-Data-Warning'], 'states_skipped: Kano')
         self.assertIn('Content-Disposition', result.kwargs['headers'])      # the warning is added to the headers, not instead of them
@@ -465,14 +465,25 @@ class TestCompilerRoutes(Responsive):
             upload('lgas.zip'), SimpleNamespace(value='xlsx'), None))
         self.assertEqual(result[:3], CSV)
 
-    def test_disaggregate(self):
-        mlos = pd.DataFrame({'State': ['K', 'K'], 'LGA': ['a', 'b'], 'Ward': ['w1', 'w2'], 'x': [1, 2]})
-        route = load_route(
+    @staticmethod
+    def splitter_route(mlos, checks=None, attributes=None, extra=None):
+        """splitter.py with the real mlos/split.py prepare() (which builds the attributes and the groups), both
+        loaded with the same stand-ins for what they import."""
+        mlos_stub = dict(get_admin_col=lambda df, col: {'state': 'State', 'lga': 'LGA', 'ward': 'Ward'}[col],
+                         detect_unique_admin_field=lambda df: 'x',
+                         MLoSAttributes=attributes or (lambda: slow(SimpleNamespace(preset_attributes={}))))
+        shared = {'toolbox.mlos': mlos_stub}
+        if checks is not None:
+            shared['toolbox.dataops'] = dict(disaggregate=checks)
+        split = load_route('mlos/split.py', **shared)
+        return load_route(
             'apps/aggregators/splitter.py',
             **{'toolbox.access.read_mgr': dict(read_dataset=serving(mlos)),
-               'toolbox.mlos': dict(get_admin_col=lambda df, col: {'state': 'State', 'lga': 'LGA', 'ward': 'Ward'}[col],
-                                    detect_unique_admin_field=lambda df: 'x',
-                                    MLoSAttributes=lambda: slow(SimpleNamespace(preset_attributes={})))})
+               'toolbox.mlos.split': dict(prepare=split.prepare), **shared, **(extra or {})})
+
+    def test_disaggregate(self):
+        mlos = pd.DataFrame({'State': ['K', 'K'], 'LGA': ['a', 'b'], 'Ward': ['w1', 'w2'], 'x': [1, 2]})
+        route = self.splitter_route(mlos)
         result = self.check(lambda: route.disaggregate_mlos(upload('mlos.csv'), 'LGA'))
         self.assertEqual(result[1], '.xlsx')
 
@@ -484,14 +495,8 @@ class TestCompilerRoutes(Responsive):
             return ('file', suffix, media_type, name)
 
         mlos = pd.DataFrame({'State': ['K', 'K'], 'LGA': ['a', 'b'], 'Ward': ['w1', 'w2'], 'x': [1, 2]})
-        route = load_route(
-            'apps/aggregators/splitter.py',
-            **{'toolbox.access.read_mgr': dict(read_dataset=serving(mlos)),
-               'toolbox.mlos': dict(get_admin_col=lambda df, col: {'state': 'State', 'lga': 'LGA', 'ward': 'Ward'}[col],
-                                    detect_unique_admin_field=lambda df: 'x',
-                                    MLoSAttributes=attributes or (lambda: slow(SimpleNamespace(preset_attributes={})))),
-               'toolbox.dataops': dict(disaggregate=checks),
-               'toolbox.utils.tempfiles': dict(afile_response=afile_response)})
+        route = self.splitter_route(mlos, checks, attributes,
+                                    extra={'toolbox.utils.tempfiles': dict(afile_response=afile_response)})
         return route, seen
 
     def test_disaggregate_checks_run_off_the_loop_and_reach_the_response(self):
