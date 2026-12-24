@@ -29,8 +29,8 @@ function dayPart(now: Date): DayPart {
 }
 
 // What to call the person: the first word of their display name ("Richard Nwaiwu" -> "Richard").
-function firstName(name: string): string {
-  return name.trim().split(/\s+/)[0] ?? ''
+function firstName(name: string | null | undefined): string {
+  return (name ?? '').trim().split(/\s+/)[0] ?? ''
 }
 
 function DayIcon({ part }: { part: DayPart }) {
@@ -94,7 +94,7 @@ export default function HomePage({ onNavigate, active, onModuleChange }: HomePag
     return () => window.clearInterval(timer)
   }, [])
   const part = dayPart(now)
-  const who = user ? firstName(user.name) : ''
+  const who = user ? firstName(user.name || user.username) : ''
   const [query, setQuery] = useState('')
   const [openModule, setOpenModule] = useState<string | null>(null)
   const [tip, setTip] = useState<TipState | null>(null)

@@ -27,13 +27,15 @@ const ADMIN_TABS_BY_ROLE: Record<Role, readonly AdminTab[]> = {
 }
 
 // Nobody signed in (should not be on screen at all) gets the least access.
+// A role the app does not know (a row typed in by hand with another spelling) also gets the least access.
 export function useCurrentRole(): Role {
   const { user } = useAuth()
-  return user?.role ?? 'analyst'
+  const role = user?.role
+  return role === 'admin' || role === 'manager' || role === 'analyst' ? role : 'analyst'
 }
 
 export function adminTabsFor(role: Role): readonly AdminTab[] {
-  return ADMIN_TABS_BY_ROLE[role]
+  return ADMIN_TABS_BY_ROLE[role] ?? []
 }
 
 export function canAccessAdmin(role: Role): boolean {

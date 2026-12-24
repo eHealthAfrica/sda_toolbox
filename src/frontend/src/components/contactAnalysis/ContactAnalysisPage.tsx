@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ApiError, submitContactAnalysis } from '../../api/client'
 import { useJobTracker } from '../../state/jobTracker'
 import { parseContactAnalysisCsv } from '../../api/parseResult'
@@ -32,6 +32,7 @@ import ContactByGroupChart from './ContactByGroupChart'
 import CoverageByGroupChart from './CoverageByGroupChart'
 import ContactMap from './ContactMap'
 import ContactSettlementListTable from './ContactSettlementListTable'
+import type { ContactListFilterReport } from './ContactSettlementListTable'
 import TabbedPanel from '../common/TabbedPanel'
 
 // The shared state -> LGA -> ward drill-down the charts and map participate
@@ -42,7 +43,8 @@ import TabbedPanel from '../common/TabbedPanel'
 // drill-down charts first.
 type DrillLevel = 'state' | 'lga' | 'ward'
 
-// Whole-result figures that don't change as the drill selection moves.
+// Whole-result figures: they don't change with the selection (the summary cards show them as the "of N in the
+// result" note once the selection narrows them).
 interface ContactAnalysis {
   columns: DetectedColumns
   totalSettlements: number
@@ -59,16 +61,32 @@ interface ContactAnalysis {
   records: ContactRecord[]
 }
 
-// Everything that DOES change with the drill selection — cards and the two
-// by-group charts read from this instead of `analysis` directly.
+// Everything that DOES change with the selection (the chart drill-down plus the
+// settlement list's filters) — the two by-group charts, the map and the cards
+// read from this instead of `analysis` directly.
 interface ContactScopedView {
+  // The settlements in the drill-down scope that also pass the list's filters.
   records: ContactRecord[]
+  // How many settlements are in the drill-down scope before the list's filters narrow them.
+  scopeCount: number
   groupColumn: string | null
-  contactCounts: ContactCountEntry[]
   contactByGroup: GroupContactEntry[]
-  coverageCounts: CoverageCountEntry[]
   coverageByGroup: GroupCoverageEntry[]
+}
+
+// What the Contact and Coverage cards show: the drill-down scope, narrowed further by whatever the settlement
+// list's own filters are set to.
+interface ContactCardView {
+  contactCounts: ContactCountEntry[]
+  coverageCounts: CoverageCountEntry[]
   averageContactProportion: number | null
+  // The figures on the summary cards, for the same selection.
+  settlementCount: number
+  stateCount: number
+  lgaCount: number
+  wardCount: number
+  // Previous-campaign rounds with a recorded result for at least one settlement in the selection.
+  roundCount: number
 }
 
 export default function ContactAnalysisPage() {
@@ -81,6 +99,10 @@ export default function ContactAnalysisPage() {
   const [resultBlob, setResultBlob] = useState<Blob | null>(null)
   const [drillState, setDrillState] = useState<string | null>(null)
   const [drillLga, setDrillLga] = useState<string | null>(null)
+  // The settlement list's own State/LGA/Ward/Contacts filters, reported up by the list (null = none active). The
+  // Contact and Coverage cards follow them as well as the charts' drill-down.
+  const [listFilter, setListFilter] = useState<ContactListFilterReport | null>(null)
+  const handleListFilter = useCallback((report: ContactListFilterReport | null) => setListFilter(report), [])
   // Which of the map/list views is showing inside the shared TabbedPanel
   // frame below — same convention as H2H/REACH's settlementView, including
   // defaulting to the table (the map is still one click away via the tab).
@@ -92,6 +114,7 @@ export default function ContactAnalysisPage() {
     setError(null)
     setDrillState(null)
     setDrillLga(null)
+    setListFilter(null)
     const jobId = startJob('contact-analysis', input.baseFile?.name ?? 'Contact analysis run')
     try {
       const csvBlob = await submitContactAnalysis(input)
@@ -173,36 +196,81 @@ export default function ContactAnalysisPage() {
     }
   }, [analysis, drillState])
 
-  const drillLevel: DrillLevel = drillLga ? 'ward' : drillState ? 'lga' : 'state'
+  // The state and LGA the page is scoped to: the chart drill-down, or failing that whatever the settlement list's
+  // State/LGA filters are set to. Picking a state in the list therefore steps the charts down to its LGAs, just as
+  // clicking its bar would.
+  const effState = drillState ?? listFilter?.state ?? null
+  const effLga = drillLga ?? listFilter?.lga ?? null
+  const drillLevel: DrillLevel = effLga ? 'ward' : effState ? 'lga' : 'state'
 
+  // The charts, the map and the cards all show the settlements in the drill-down scope that ALSO pass the list's
+  // filters (State, LGA, Ward, Contacts). The list's records are the very same objects as `analysis.records`, so a
+  // Set of them is a cheap way to intersect.
   const scoped = useMemo<ContactScopedView | null>(() => {
     if (!analysis) return null
     const { columns, records } = analysis
 
-    let scopedRecords = records
-    if (drillState) scopedRecords = scopedRecords.filter((r) => cellText(r, columns.state) === drillState)
-    if (drillLga) scopedRecords = scopedRecords.filter((r) => cellText(r, columns.lga) === drillLga)
+    let inDrill = records
+    if (drillState) inDrill = inDrill.filter((r) => cellText(r, columns.state) === drillState)
+    if (drillLga) inDrill = inDrill.filter((r) => cellText(r, columns.lga) === drillLga)
+
+    let scopedRecords = inDrill
+    if (listFilter) {
+      const passing = new Set(listFilter.records)
+      scopedRecords = inDrill.filter((r) => passing.has(r))
+    }
 
     const groupColumn = drillLevel === 'state' ? columns.state : drillLevel === 'lga' ? columns.lga : columns.ward
 
     return {
       records: scopedRecords,
+      scopeCount: inDrill.length,
       groupColumn,
-      contactCounts: computeContactCounts(scopedRecords),
       contactByGroup: computeContactByGroup(scopedRecords, groupColumn),
-      coverageCounts: computeCoverageCounts(scopedRecords),
       coverageByGroup: computeCoverageByGroup(scopedRecords, groupColumn),
-      averageContactProportion: computeAverageContactProportion(scopedRecords),
     }
-  }, [analysis, drillState, drillLga, drillLevel])
+  }, [analysis, drillState, drillLga, drillLevel, listFilter])
+
+  // The cards (summary, Contact and Coverage) count that same selection.
+  const cardView = useMemo<ContactCardView | null>(() => {
+    if (!scoped || !analysis) return null
+    const { columns } = analysis
+    const records = scoped.records
+    return {
+      contactCounts: computeContactCounts(records),
+      coverageCounts: computeCoverageCounts(records),
+      averageContactProportion: computeAverageContactProportion(records),
+      settlementCount: records.length,
+      stateCount: countUniqueColumn(records, columns.state),
+      lgaCount: countUniqueKeys(records, (r) => lgaKey(r, columns.state, columns.lga)),
+      wardCount: countUniqueKeys(records, (r) => wardKey(r, columns.state, columns.lga, columns.ward)),
+      roundCount: analysis.roundColumns.filter((col) => records.some((r) => cellText(r, col) !== null)).length,
+    }
+  }, [analysis, scoped])
 
   const groupNoun = drillLevel === 'state' ? 'state' : drillLevel === 'lga' ? 'LGA' : 'ward'
   const groupNounPlural = drillLevel === 'state' ? 'states' : drillLevel === 'lga' ? 'LGAs' : 'wards'
-  const scopeSuffix = drillLga ? ` in ${drillState} → ${drillLga}` : drillState ? ` in ${drillState}` : ''
+  const scopeSuffix = effLga
+    ? ` in ${effState ? `${effState} → ` : ''}${effLga}`
+    : effState
+      ? ` in ${effState}`
+      : ''
+  // The list's Ward and Contacts filters don't move the charts down a level, so the chart titles name them.
+  const listExtraLabels = [
+    listFilter?.ward ? `Ward: ${listFilter.ward}` : null,
+    listFilter && listFilter.contact !== null ? `Contacts: ${listFilter.contact} of ${analysis?.totalRounds ?? ''}` : null,
+  ].filter((label): label is string => label !== null)
+  const filterSuffix = listExtraLabels.length > 0 ? ` (${listExtraLabels.join(' · ')})` : ''
+
+  const noMatchMessage = "No settlements match the settlement list's filters here."
 
   function handleDrillSelect(group: string) {
     if (drillLevel === 'state') setDrillState(group)
-    else if (drillLevel === 'lga') setDrillLga(group)
+    else if (drillLevel === 'lga') {
+      // A state picked in the list is pinned into the drill-down first, so the breadcrumb stays consistent.
+      setDrillState(effState)
+      setDrillLga(group)
+    }
     // Ward is the deepest level this page drills to — its charts never get
     // an onSelect handler in the first place (see the JSX below).
   }
@@ -234,7 +302,7 @@ export default function ContactAnalysisPage() {
         </div>
       )}
 
-      {analysis && scoped && (
+      {analysis && scoped && cardView && (
         <>
           <div
             style={{
@@ -257,15 +325,15 @@ export default function ContactAnalysisPage() {
                   background: 'none',
                   border: 'none',
                   padding: 0,
-                  cursor: drillState ? 'pointer' : 'default',
-                  color: drillState ? 'var(--color-primary)' : 'var(--color-text)',
-                  fontWeight: drillState ? 400 : 600,
-                  textDecoration: drillState ? 'underline' : 'none',
+                  cursor: drillState || drillLga ? 'pointer' : 'default',
+                  color: drillState || drillLga ? 'var(--color-primary)' : 'var(--color-text)',
+                  fontWeight: drillState || drillLga ? 400 : 600,
+                  textDecoration: drillState || drillLga ? 'underline' : 'none',
                 }}
               >
                 All states
               </button>
-              {drillState && (
+              {effState && (
                 <>
                   <span style={{ color: 'var(--color-text-muted)' }}>→</span>
                   <button
@@ -281,14 +349,16 @@ export default function ContactAnalysisPage() {
                       textDecoration: drillLga ? 'underline' : 'none',
                     }}
                   >
-                    {drillState}
+                    {effState}
                   </button>
+                  {!drillState && <span style={{ color: 'var(--color-text-muted)', fontSize: 11 }}>(from the list)</span>}
                 </>
               )}
-              {drillLga && (
+              {effLga && (
                 <>
                   <span style={{ color: 'var(--color-text-muted)' }}>→</span>
-                  <span style={{ fontWeight: 600 }}>{drillLga}</span>
+                  <span style={{ fontWeight: 600 }}>{effLga}</span>
+                  {!drillLga && <span style={{ color: 'var(--color-text-muted)', fontSize: 11 }}>(from the list)</span>}
                 </>
               )}
             </div>
@@ -316,35 +386,65 @@ export default function ContactAnalysisPage() {
             )}
           </div>
 
+          {listFilter && (
+            <div style={{ fontSize: 12.5, color: 'var(--color-text-muted)', marginBottom: 12 }}>
+              The charts, map and cards below follow the settlement list's filters (
+              <strong style={{ color: 'var(--color-text)' }}>{listFilter.labels.join(' · ')}</strong>
+              ): {cardView.settlementCount.toLocaleString()} of {scoped.scopeCount.toLocaleString()} settlements. Clear
+              the filters in the list to see the whole scope again.
+            </div>
+          )}
           <ContactSummaryCards
-            totalSettlements={analysis.totalSettlements}
-            totalStates={analysis.totalStates}
-            totalLgas={analysis.totalLgas}
-            totalWards={analysis.totalWards}
-            totalRounds={analysis.totalRounds}
+            totalSettlements={cardView.settlementCount}
+            totalStates={cardView.stateCount}
+            totalLgas={cardView.lgaCount}
+            totalWards={cardView.wardCount}
+            totalRounds={cardView.roundCount}
+            whole={{
+              settlements: analysis.totalSettlements,
+              states: analysis.totalStates,
+              lgas: analysis.totalLgas,
+              wards: analysis.totalWards,
+              rounds: analysis.totalRounds,
+            }}
           />
           <ContactCountCards
-            counts={scoped.contactCounts}
+            counts={cardView.contactCounts}
             maxContact={analysis.totalRounds}
-            averageContactProportion={scoped.averageContactProportion}
+            averageContactProportion={cardView.averageContactProportion}
           />
-          <ContactCoverageCards counts={scoped.coverageCounts} />
+          <ContactCoverageCards counts={cardView.coverageCounts} />
 
-          <ContactByGroupChart
-            data={scoped.contactByGroup}
-            title={`Average contact by ${groupNoun}${scopeSuffix}`}
-            groupLabel={groupNounPlural}
-            emptyMessage={`No ${groupNoun} column detected in the result.`}
-            maxContact={analysis.totalRounds}
-            onSelect={drillLevel !== 'ward' ? handleDrillSelect : undefined}
-          />
-          <CoverageByGroupChart
-            data={scoped.coverageByGroup}
-            title={`Coverage by ${groupNoun}${scopeSuffix}`}
-            groupLabel={groupNounPlural}
-            emptyMessage={`No ${groupNoun} column detected in the result.`}
-            onSelect={drillLevel !== 'ward' ? handleDrillSelect : undefined}
-          />
+          {/* The two by-group charts sit side by side (stacking on narrow widths).
+              Both are sized for the longer of the two lists so their plots end
+              at the same height, and the grid stretches the cards to match. */}
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 440px), 1fr))',
+              gap: 16,
+              alignItems: 'stretch',
+              marginBottom: 24,
+            }}
+          >
+            <ContactByGroupChart
+              data={scoped.contactByGroup}
+              title={`Average contact by ${groupNoun}${scopeSuffix}${filterSuffix}`}
+              groupLabel={groupNounPlural}
+              emptyMessage={listFilter ? noMatchMessage : `No ${groupNoun} column detected in the result.`}
+              maxContact={analysis.totalRounds}
+              onSelect={drillLevel !== 'ward' ? handleDrillSelect : undefined}
+              rowCount={Math.max(scoped.contactByGroup.length, scoped.coverageByGroup.length)}
+            />
+            <CoverageByGroupChart
+              data={scoped.coverageByGroup}
+              title={`Coverage by ${groupNoun}${scopeSuffix}${filterSuffix}`}
+              groupLabel={groupNounPlural}
+              emptyMessage={listFilter ? noMatchMessage : `No ${groupNoun} column detected in the result.`}
+              onSelect={drillLevel !== 'ward' ? handleDrillSelect : undefined}
+              rowCount={Math.max(scoped.contactByGroup.length, scoped.coverageByGroup.length)}
+            />
+          </div>
 
           <TabbedPanel
             activeKey={settlementView}
@@ -366,6 +466,7 @@ export default function ContactAnalysisPage() {
                     columns={analysis.columns}
                     maxContact={analysis.totalRounds}
                     bare
+                    onFilteredChange={handleListFilter}
                   />
                 ),
               },

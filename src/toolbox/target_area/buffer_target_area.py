@@ -5,8 +5,8 @@ import geopandas as gpd
 from toolbox.utils import atimer
 from toolbox.utils.offload import run_heavy
 from toolbox.configs import CONFIG
-from toolbox.target_area.v1.voronoi import fallback_voronoi
-from toolbox.target_area.v1.gridded import fallback_grids
+from toolbox.target_area.voronoi import fallback_voronoi
+from toolbox.target_area.gridded import fallback_grids
 from toolbox.spatial_mgr.spatial_ops import SpatialOps
 
 
@@ -50,7 +50,5 @@ async def generate_buffer_target_area(planned_settlement: gpd.GeoDataFrame, dist
 
 
 if __name__ == '__main__':
-    import asyncio
-    from toolbox.spatial_mgr.spatial_ops import convert_to_geodata
     import pandas as pd
     df = pd.read_csv()

@@ -598,7 +598,7 @@ def get_admin_names(tracks_data: gpd.GeoDataFrame, admin_map: pd.DataFrame | Non
                 logging.warning('No ward boundary is named %s%s, so team codes naming it are placed by location',
                                 want_state, f' / {want_lga}' if isinstance(want_lga, str) else '')
                 continue
-            points = gpd.GeoDataFrame(geometry=group.geometry.to_crs(_METRIC_CRS))
+            points = gpd.GeoDataFrame(geometry=group.geometry.to_crs(_METRIC_CRS), crs=_METRIC_CRS)
             nearest = points.sjoin_nearest(candidates.to_crs(_METRIC_CRS), how='inner',
                                            max_distance=NEARBY_LGA_METERS if isinstance(want_lga, str)
                                            else NEARBY_STATE_METERS)

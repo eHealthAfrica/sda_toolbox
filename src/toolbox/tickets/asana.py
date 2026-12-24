@@ -18,6 +18,8 @@ Settings
                         press "Send to Asana" on the ticket
   ASANA_SYNC_STATUS     1 (default) keeps the subtask in step with the ticket afterwards: completed when it is
                         resolved, reopened with it, and the status, priority and due date fields updated
+  ASANA_COMMENTS        1 (default) posts every reply on the ticket (the reporter's and the support team's) as a comment
+                        on the subtask. Internal notes are never posted. 0 leaves replies in the Toolbox.
   ASANA_ASSIGNEE        who owns new subtasks: me (the default: the owner of the token), an email address or an
                         Asana user id. With a shared service account, set this to a person. "none" leaves them
                         unassigned.
@@ -33,7 +35,8 @@ limit and a failure becomes an internal note on the ticket), it never logs the t
 never sends the reporter's browser details or anything from an uploaded file. The ticket's own words, its ids and
 the reporter's display name go to Asana, a tool the team already works in.
 
-It is one way: the Toolbox tells Asana. Completing a subtask in Asana does not resolve the ticket.
+It is one way: the Toolbox tells Asana. Completing a subtask in Asana does not resolve the ticket, and a comment
+typed in Asana does not reach the ticket's reporter (reply in the Toolbox for that).
 """
 import json
 import logging
@@ -61,6 +64,7 @@ GID = re.compile(r'^\d{1,32}$')
 FIX_TYPES = (0, 1)  # config.TYPES: Something is broken, Results look wrong. The rest are features and requests.
 NAME_LIMIT = 250
 NOTES_LIMIT = 6000
+COMMENT_LIMIT = 6000
 
 # The board's fields, by the names the board uses, and the option each ticket value maps to. They are looked up on
 # the parent task (so renaming a field or option on the board means changing it here).
@@ -124,6 +128,10 @@ def fill_fields() -> bool:
     return _flag('ASANA_FIELDS', True)
 
 
+def comments_on() -> bool:
+    return _flag('ASANA_COMMENTS', True)
+
+
 def assignee() -> str:
     """Who new subtasks are assigned to: `me` unless set; empty string for nobody."""
     value = _env('ASANA_ASSIGNEE', 'me')
@@ -176,6 +184,15 @@ def task_payload(ticket: dict) -> dict:
     if owner:
         data['assignee'] = owner
     return data
+
+
+def comment_text(ticket: dict, who: str, from_reporter: bool, body: str) -> str:
+    """A reply as an Asana comment. Asana shows the token's owner as the author, so the text says who replied and in
+    which role. Only the words of the reply are sent."""
+    role = 'the reporter' if from_reporter else 'the support team'
+    who = ' '.join(str(who or '').split()) or role
+    head = f"Reply from {who} ({role}) on TK-{ticket['number']} in the Toolbox:"
+    return f"{head}\n\n{str(body or '').strip()}"[:COMMENT_LIMIT]
 
 
 def _created_at(ticket: dict) -> datetime:
@@ -340,6 +357,15 @@ def update_task(gid: str, ticket: dict, *, status_changed: bool, rank_changed: b
     return problems
 
 
+def add_comment(gid: str, text: str) -> None:
+    """Post a comment (a story) on the subtask. Raises AsanaError when Asana refuses it."""
+    if not GID.match(gid or ''):
+        raise AsanaError('The ticket has no valid Asana task id.')
+    if not text.strip():
+        return
+    _request('POST', f'/tasks/{gid}/stories', {'text': text})
+
+
 # ------------------------------------------------------------------ run in the background
 def _run(job: Callable[[], None]) -> None:
     def guarded() -> None:
@@ -389,6 +415,31 @@ def ticket_updated(gid: str, ticket: dict, *, status_changed: bool, rank_changed
         else:
             if problems:
                 on_problem('Updated the Asana task, but could not set ' + '; '.join(problems))
+
+    _run(job)
+    return True
+
+
+def reply_posted(gid: str, ticket: dict, replies: list[tuple[str, bool, str]], on_problem: Callable[[str], None]) -> bool:
+    """Post replies on the ticket's subtask, in order, unless Asana is off or ASANA_COMMENTS is 0. Each reply is
+    (who, from_reporter, body). One that Asana refuses is reported through `on_problem` and does not stop the next.
+    Returns whether the work was started."""
+    if not (gid and replies and configured() and comments_on()):
+        return False
+
+    def job() -> None:
+        failed = 0
+        reason = ''
+        for who, from_reporter, body in replies:
+            try:
+                add_comment(gid, comment_text(ticket, who, from_reporter, body))
+            except AsanaError as exc:
+                failed += 1
+                reason = str(exc)
+                logger.warning('tickets: Asana comment not posted: %s', exc)
+        if failed:
+            many = f'{failed} replies' if failed > 1 else 'a reply'
+            on_problem(f'Could not post {many} to the Asana task: {reason}')
 
     _run(job)
     return True

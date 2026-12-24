@@ -70,6 +70,9 @@ services:
       - AUTH_SESSION_HOURS
       - AUTH_BACKEND
       - AUTH_ENABLED
+      # The weekly canary (scripts/canary.py) proves it is the canary with this shared secret, sent as X-Canary.
+      # Without it set here, a canary run against a hosted copy is refused as "not signed in".
+      - CANARY_TOKEN
       # Tickets. TICKET_WEBHOOK_URL is the Slack webhook they are posted to (ALERT_WEBHOOK_URL is used when it is not
       # set). PUBLIC_BASE_URL (how people open the Toolbox) gives each post an "Open in Toolbox" button.
       - TICKET_WEBHOOK_URL
@@ -85,6 +88,7 @@ services:
       - ASANA_FEATURES_TASK
       - ASANA_AUTO
       - ASANA_SYNC_STATUS
+      - ASANA_COMMENTS
       - ASANA_ASSIGNEE
       - ASANA_DUE_BUFFER_HOURS
       - ASANA_FIELDS
@@ -116,14 +120,6 @@ services:
       retries: 3
       start_period: 15s
     restart: unless-stopped
-    # toolbox.CPU_COUNT = multiprocessing.cpu_count() - 2, computed once at
-    # import time (toolbox/__init__.py) and used as a ThreadPoolExecutor
-    # max_workers value in batch file reads. Uncomment/adjust once you know
-    # the host's core count — fewer than 3 available CPUs makes CPU_COUNT
-    # <= 0 and crashes any batch-read endpoint with
-    # "ValueError: max_workers must be greater than 0" (DOCKERIZATION_PLAN.md,
-    # quirk #4). This limit only caps usage; it doesn't guarantee 3 are
-    # visible to the container — that's a host/orchestrator decision.
     # deploy:
     #   resources:
     #     limits:
@@ -141,8 +137,11 @@ services:
         # own published port above, so a plain `docker compose up` works
         # out of the box for local use. Override by setting
         # FRONTEND_API_BASE_URL in the root .env to the real public API URL
-        # for any other deployment (e.g. the shared cloud instance).
+        # for any other deployment (e.g. the shared cloud instance). Where only the frontend is published (ERITAS),
+        # set it to /api: the frontend's nginx passes /api on to the app (see src/frontend/nginx.conf).
         VITE_API_BASE_URL: ${FRONTEND_API_BASE_URL:-http://localhost:8000}
+        # Minutes of inactivity before a person is signed out (never while a run is under way). 0 turns it off.
+        VITE_IDLE_MINUTES: ${FRONTEND_IDLE_MINUTES:-30}
     image: sda-toolbox-frontend:local
     container_name: sda-toolbox-frontend
     ports:

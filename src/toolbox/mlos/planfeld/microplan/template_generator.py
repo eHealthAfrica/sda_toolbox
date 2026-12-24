@@ -14,7 +14,7 @@ from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, 
 
 from toolbox.mlos.planfeld.microplan.mp_validator import validate_daily_implementation_plan
 from toolbox.mlos.planfeld.microplan.dip_tools import TemplateFields, prepare_dip_data
-
+from toolbox.utils import timer
 
 warnings.filterwarnings(action='ignore')
 

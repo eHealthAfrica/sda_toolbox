@@ -10,7 +10,7 @@ from pyproj import CRS
 import geopandas as gpd
 from scipy.spatial import Voronoi
 from shapely.geometry import Polygon, box
-from shapely.geometry.point import Point
+
 
 from toolbox.configs import CONFIG
 from toolbox.tools import is_empty
@@ -451,12 +451,12 @@ def review_grids_by_building_class(settlement_grids: pd.DataFrame) -> pd.DataFra
         # Adopts all grids for settlements extents that do not intersect any buildings
         non_residential_grids = grids.loc[grids['Non-Residential'].notna()]
         approved_grids = non_residential_grids if not non_residential_grids.empty else grids
-        return approved_grids
 
     else:
         droppable_indexes = droppable_grids.index.tolist()
-        passed_grid_group = grids.loc[~grids.index.isin(droppable_indexes)]
-        return passed_grid_group
+        approved_grids = grids.loc[~grids.index.isin(droppable_indexes)]
+
+    return approved_grids
 
 
 def cleanup_grids(grids_data: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
@@ -537,3 +537,48 @@ def preview_settlements(settlements: gpd.GeoDataFrame, guid_col: str, admin_code
         raise DataError('Duplicates Found' if duplicated else 'Missing Identifiers', "; ".join(errors))
 
     return settlement_view
+
+
+def clip_to_own_cells(extents: gpd.GeoDataFrame, cells: gpd.GeoDataFrame, unique_column: str) -> gpd.GeoDataFrame:
+    """Each extent cut to its own settlement's Voronoi cell. The cells do not overlap and were already cut to the
+    settlement's ward, so the extents cannot reach a neighbour's (GRID3 extents are pieces of those same cells).
+    An extent whose settlement has no cell (its cell was dropped by clip_to_boundary) is kept as it is."""
+    if extents.empty:
+        return extents
+    own_cells = cells[[unique_column, 'geometry']].rename(columns={unique_column: '_cell_id'})
+    own_pieces = gpd.overlay(extents, own_cells, how='intersection', keep_geom_type=True)
+    own_pieces = own_pieces.loc[own_pieces[unique_column] == own_pieces['_cell_id']].drop(columns='_cell_id')
+    own_pieces = own_pieces.dissolve(by=unique_column, as_index=False) if not own_pieces.empty else own_pieces
+    without_cell = extents.loc[~extents[unique_column].isin(own_cells['_cell_id'])]
+    return pd.concat([own_pieces, without_cell], ignore_index=True)
+
+
+def fallback_voronoi_approach(no_voronoi_settlements: gpd.GeoDataFrame, unique_column: str, voronoi: gpd.GeoDataFrame,
+                              buildings: gpd.GeoDataFrame = None) -> gpd.GeoDataFrame:
+    """Extents for the settlements whose Voronoi cell meets no GRID3 extent.
+
+    From the building footprints around the point where there are any (aspect.py), else a buffer around it. Both
+    are cut to the settlement's own cell in `voronoi` (the state Voronoi, one cell per settlement)."""
+    from toolbox.target_area.ta_utils.aspect import aspect_voronoi_approach
+
+    aspect_voronoi, no_voronoi = aspect_voronoi_approach(no_voronoi_settlements, unique_column, buildings)
+    aspect_voronoi = clip_to_own_cells(aspect_voronoi, voronoi, unique_column)
+    # An extent made only of buildings outside the settlement's own cell is gone after the cut: buffer those too.
+    no_voronoi = no_voronoi_settlements.loc[~no_voronoi_settlements[unique_column].isin(aspect_voronoi[unique_column])]
+    logging.info(f"Settlements without a GRID3 extent: {len(no_voronoi_settlements):,}; extent from buildings: "
+                 f"{aspect_voronoi[unique_column].nunique():,}; buffer: {len(no_voronoi):,}")
+
+    parts = [aspect_voronoi]
+    if not no_voronoi.empty:
+        parts.append(clip_to_own_cells(fallback_voronoi(no_voronoi), voronoi, unique_column))
+
+    fallback_voronoi_extent = pd.concat([part for part in parts if not part.empty], ignore_index=True)
+    if fallback_voronoi_extent.empty:
+        return fallback_voronoi_extent
+
+    # Every fallback extent is read as a non-built-up settlement by prepare_ta_grids (the buffer has no `type`, and
+    # the building extents' PHYSICAL_BUILDING_EXTENT is not a type the grids know).
+    fallback_voronoi_extent['type'] = 'DEFAULT'
+    return gpd.GeoDataFrame(fallback_voronoi_extent, geometry='geometry', crs=no_voronoi_settlements.crs)
+
+

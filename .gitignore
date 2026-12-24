@@ -21,7 +21,7 @@ design/
 Claude outputs/
 node_modules/
 
-.env
+.env*
 .env.*
 !.env.example
 

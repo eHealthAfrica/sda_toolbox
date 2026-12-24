@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from typing import Any, Optional
 
-from toolbox.job_tracker import stats
+from toolbox.job_tracker import pg, stats
 from toolbox.job_tracker.classify import excluded_categories
 
 # What this is: the notifier. It tells people when the toolbox is failing
@@ -264,20 +264,20 @@ def _claim(rule: str, tool: str, key: str, severity: str, subject: str, cooldown
     """Atomically check the cooldown and record the send. Returns the row id,
     or None when the same alert was sent inside its cooldown."""
     with _connect() as conn:
-        conn.execute('BEGIN IMMEDIATE')
-        sql = 'SELECT 1 FROM alerts_sent WHERE rule = ? AND tool = ? AND key = ?'
-        params: list[Any] = [rule, tool, key]
+        pg.lock(conn, 'alerts')
+        sql = 'SELECT 1 FROM alerts_sent WHERE rule = ? AND tool = ? AND key = ? AND env = ?'
+        params: list[Any] = [rule, tool, key, pg.app_env()]
         if cooldown is not None:
             sql += ' AND sent_at >= ?'
             params.append((_now() - timedelta(seconds=cooldown * _cooldown_scale())).isoformat())
         if conn.execute(sql + ' LIMIT 1', params).fetchone():
             return None
-        cursor = conn.execute(
-            'INSERT INTO alerts_sent (rule, tool, key, severity, sent_at, channels, summary) '
-            "VALUES (?, ?, ?, ?, ?, '', ?)",
-            (rule, tool, key, severity, _now().isoformat(), subject[:200]),
+        return pg.insert_id(
+            conn,
+            'INSERT INTO alerts_sent (rule, tool, key, severity, sent_at, channels, summary, env) '
+            "VALUES (?, ?, ?, ?, ?, '', ?, ?)",
+            (rule, tool, key, severity, _now().isoformat(), subject[:200], pg.app_env()),
         )
-        return cursor.lastrowid
 
 
 def _finish_delivery(claim_id: int, severity: str, subject: str, text: str) -> None:
@@ -363,9 +363,9 @@ def _check_repeated_failures(tool: str, label: str, category: str) -> None:
     since = (_now() - timedelta(minutes=60)).isoformat()
     with _connect() as conn:
         rows = conn.execute(
-            "SELECT error_type FROM jobs WHERE tool = ? AND status = 'failed' AND source = 'user' "
+            "SELECT error_type FROM jobs WHERE tool = ? AND env = ? AND status = 'failed' AND source = 'user' "
             f"AND ended_at >= ? AND COALESCE(error_category, 'code_error') NOT IN ({marks})",
-            (tool, since, *excluded),
+            (tool, pg.app_env(), since, *excluded),
         ).fetchall()
     if len(rows) < 3:
         return
@@ -441,7 +441,8 @@ def _check_stuck_jobs(now: datetime) -> list[str]:
     with _connect() as conn:
         conn.row_factory = sqlite3.Row
         active = conn.execute(
-            "SELECT id, tool, label, started_at, stage FROM jobs WHERE status = 'active'").fetchall()
+            "SELECT id, tool, label, started_at, stage FROM jobs WHERE status = 'active' AND env = ?",
+            (pg.app_env(),)).fetchall()
     for job in active:
         try:
             minutes = (now - datetime.fromisoformat(job['started_at'])).total_seconds() / 60
@@ -466,7 +467,7 @@ def _check_unacknowledged(now: datetime) -> list[str]:
         conn.row_factory = sqlite3.Row
         stale = conn.execute(
             "SELECT id, tool, title, opened_at, failure_count, error_category FROM incidents "
-            "WHERE status = 'open' AND opened_at <= ?", (cutoff,)).fetchall()
+            "WHERE status = 'open' AND opened_at <= ? AND env = ?", (cutoff, pg.app_env())).fetchall()
     for incident in stale:
         age = int((now - datetime.fromisoformat(incident['opened_at'])).total_seconds())
         if send_alert('A7', 'reminder', incident['tool'], f"Still open: {incident['title']}",
@@ -484,14 +485,15 @@ def recent_alerts(limit: int = 50) -> list[dict[str, Any]]:
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
             "SELECT rule, tool, severity, sent_at, channels, summary FROM alerts_sent "
-            "WHERE channels != '' ORDER BY sent_at DESC, id DESC LIMIT ?", (limit,)).fetchall()
+            "WHERE channels != '' AND env = ? ORDER BY sent_at DESC, id DESC LIMIT ?",
+            (pg.app_env(), limit)).fetchall()
     return [{**dict(row), 'channels': [c for c in row['channels'].split(',') if c]} for row in rows]
 
 
 def _prune(now: datetime) -> None:
     cutoff = (now - timedelta(days=RETENTION_DAYS)).isoformat()
     with _connect() as conn:
-        conn.execute('DELETE FROM alerts_sent WHERE sent_at < ?', (cutoff,))
+        conn.execute('DELETE FROM alerts_sent WHERE sent_at < ? AND env = ?', (cutoff, pg.app_env()))
 
 
 # ------------------------------------------------------- background thread

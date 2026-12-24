@@ -86,8 +86,10 @@ def public_user(row: sqlite3.Row | dict) -> dict:
     return {
         'id': row['id'],
         'username': row['username'],
-        'name': row['name'],
-        'role': row['role'],
+        # A row typed in by hand can have a blank name or a role in another case; the app shows the user name
+        # instead of nothing, and reads the role without regard to case or stray spaces.
+        'name': (row['name'] or '').strip() or row['username'],
+        'role': str(row['role'] or '').strip().lower(),
         'is_active': bool(row['is_active']),
         'must_change_password': bool(row['must_change_password']),
         'created_at': row['created_at'],

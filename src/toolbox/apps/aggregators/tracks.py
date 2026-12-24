@@ -67,7 +67,7 @@ def clip_and_package(tracks: gpd.GeoDataFrame, states: list[State] | None) -> tu
     return buffer, counts
 
 
-@atimer(title="Combine Tracks")
+@atimer(title="Tracks Compiler")
 @router.post('/compiler/tracks', tags=['Compiler'])
 async def combine_tracks(
         tracks_path: UploadFile , tracks_extension: Extensions,
@@ -120,11 +120,3 @@ async def combine_tracks(
         if temp_dir_obj:
             cleanup_files(temp_dir_obj)
         raise
-
-
-# if __name__ == '__main__':
-#     import asyncio
-#     tracks_file = UploadFile(r"C:\Users\enyinnaya.nwaiwu\Downloads\export_906_2025-06-19_02-31-35 (1).zip").read()
-#     asyncio.run(
-#         combine_tracks(tracks_file,
-#                        Extensions.CSV, BackgroundTasks(), State.Kebbi))

@@ -26,7 +26,7 @@ GOOD = 'correct horse 42'
 ENV_KEYS = ('AUTH_DB_PATH', 'AUTH_BACKEND', 'APP_ENV', 'TICKET_WEBHOOK_URL', 'ALERT_WEBHOOK_URL', 'ALERT_WEBHOOK_FORMAT',
             'TICKET_SLACK_STATUS', 'TICKET_SLACK_HERE', 'TICKET_PRIORITY_SCHEME', 'TICKET_MAX_PER_HOUR', 'TICKET_OWNERS',
             'PUBLIC_BASE_URL', 'ASANA_TOKEN', 'ASANA_FIXES_TASK', 'ASANA_FEATURES_TASK', 'ASANA_AUTO', 'ASANA_SYNC_STATUS',
-            'ASANA_ASSIGNEE', 'ASANA_DUE_BUFFER_HOURS', 'ASANA_FIELDS')
+            'ASANA_ASSIGNEE', 'ASANA_DUE_BUFFER_HOURS', 'ASANA_FIELDS', 'ASANA_COMMENTS')
 
 
 def _enum(gid, name, options):
@@ -767,6 +767,156 @@ class TestAsana(TicketCase):
         self.raise_ticket()
         self.assertFalse(asana.configured())
         self.assertEqual(self.asana_calls, [])
+
+
+class TestAsanaReplies(TicketCase):
+    """Every reply on a ticket is also a comment on its Asana task. Internal notes never are."""
+
+    def stories(self):
+        return [c for c in self.asana_calls if c[0] == 'POST' and c[1].endswith('/stories')]
+
+    def gid_of(self, ticket):
+        return service.get_ticket(self.root, ticket['number'])['asana_gid']
+
+    def test_a_reply_from_the_reporter_is_a_comment_on_the_task(self):
+        self.asana_on()
+        t = self.raise_ticket()
+        self.asana_calls.clear()
+        service.add_comment(self.ada, t['number'], 'It is the Kebbi file.')
+        (method, path, data, _), = self.stories()
+        self.assertEqual(path, f"/tasks/{self.gid_of(t)}/stories")
+        self.assertEqual(set(data), {'text'})
+        self.assertIn('Reply from Ada Obi (the reporter) on TK-1001 in the Toolbox:', data['text'])
+        self.assertTrue(data['text'].endswith('It is the Kebbi file.'))
+
+    def test_a_reply_from_the_support_team_is_a_comment_too(self):
+        self.asana_on()
+        t = self.raise_ticket()
+        self.asana_calls.clear()
+        service.add_comment(self.root, t['number'], 'We are looking at the grid size.')
+        (_, _, data, _), = self.stories()
+        self.assertIn('Reply from Root Admin (the support team) on TK-1001', data['text'])
+        self.assertIn('We are looking at the grid size.', data['text'])
+
+    def test_internal_notes_stay_in_the_toolbox(self):
+        self.asana_on()
+        t = self.raise_ticket()
+        self.asana_calls.clear()
+        service.add_comment(self.root, t['number'], 'Probably the same as TK-1040.', internal=True)
+        self.assertEqual(self.stories(), [])
+        self.assertNotIn('Probably', json.dumps(self.asana_calls))
+
+    def test_nothing_else_about_the_reporter_goes_with_the_reply(self):
+        self.asana_on()
+        t = self.raise_ticket()
+        self.asana_calls.clear()
+        service.add_comment(self.ada, t['number'], 'Still failing.')
+        sent = json.dumps(self.asana_calls)
+        self.assertNotIn('Chrome 130', sent)
+        self.assertNotIn('ada@example.org', sent)
+        self.assertNotIn('tok-SECRET-123', sent)
+
+    def test_status_changes_and_priority_changes_are_not_comments(self):
+        self.asana_on()
+        t = self.raise_ticket()
+        self.asana_calls.clear()
+        service.update_ticket(t['number'], self.root, status='progress', rank=0)
+        service.update_ticket(t['number'], self.root, owner='Data team')
+        self.assertEqual(self.stories(), [])
+
+    def test_a_reply_that_wakes_a_waiting_ticket_is_posted_once(self):
+        self.asana_on()
+        t = self.raise_ticket()
+        service.update_ticket(t['number'], self.root, status='waiting')
+        self.asana_calls.clear()
+        service.add_comment(self.ada, t['number'], 'Here is the file name: kebbi.csv')
+        self.assertEqual(len(self.stories()), 1)
+
+    def test_the_switch_the_token_and_the_subtask_each_matter(self):
+        self.asana_on(ASANA_COMMENTS='0')
+        t = self.raise_ticket()
+        self.asana_calls.clear()
+        service.add_comment(self.ada, t['number'], 'off')
+        self.assertEqual(self.asana_calls, [])
+        os.environ['ASANA_COMMENTS'] = '1'
+        os.environ.pop('ASANA_TOKEN')
+        service.add_comment(self.ada, t['number'], 'no token')
+        self.assertEqual(self.asana_calls, [])
+        os.environ['ASANA_TOKEN'] = 'tok'
+        os.environ['ASANA_AUTO'] = '0'
+        plain = self.raise_ticket(title='no subtask')  # nothing made it a task
+        self.asana_calls.clear()
+        service.add_comment(self.ada, plain['number'], 'no task yet')
+        self.assertEqual(self.asana_calls, [])
+
+    def test_status_sync_off_does_not_stop_the_comments(self):
+        self.asana_on(ASANA_SYNC_STATUS='0')
+        t = self.raise_ticket()
+        self.asana_calls.clear()
+        service.add_comment(self.ada, t['number'], 'hello')
+        self.assertEqual(len(self.stories()), 1)
+
+    def test_a_refused_comment_leaves_a_note_and_the_reply_still_saves(self):
+        self.asana_on()
+        t = self.raise_ticket()
+        self.asana_fail = lambda method, path: asana.AsanaError('Asana is limiting requests right now.', 429) if path.endswith('/stories') else None
+        out = service.add_comment(self.ada, t['number'], 'Please look at this.')
+        self.assertIn('Please look at this.', ' '.join(e['text'] for e in out['events']))
+        notes = ' '.join(self.events_for(self.root, t['number']))
+        self.assertIn('Could not post a reply to the Asana task: Asana is limiting requests', notes)
+        self.assertNotIn('Could not post', ' '.join(self.events_for(self.ada, t['number'])))  # the reporter never sees it
+
+    def test_replies_sent_before_the_task_existed_are_posted_when_it_is_made(self):
+        self.asana_on(ASANA_AUTO='0')
+        t = self.raise_ticket()
+        service.add_comment(self.ada, t['number'], 'First thing I noticed.')
+        service.add_comment(self.root, t['number'], 'Thanks, checking.')
+        service.add_comment(self.root, t['number'], 'An internal thought.', internal=True)
+        self.assertEqual(self.asana_calls, [])
+        service.send_to_asana(self.root, t['number'])
+        texts = [c[2]['text'] for c in self.stories()]
+        self.assertEqual(len(texts), 2)
+        self.assertIn('First thing I noticed.', texts[0])
+        self.assertIn('(the reporter)', texts[0])
+        self.assertIn('Thanks, checking.', texts[1])
+        self.assertIn('(the support team)', texts[1])
+        self.assertNotIn('internal thought', json.dumps(self.asana_calls))
+        self.asana_calls.clear()
+        service.send_to_asana(self.root, t['number'])  # already has a task: nothing is posted twice
+        self.assertEqual(self.asana_calls, [])
+
+    def test_the_longest_reply_fits_in_one_comment(self):
+        self.asana_on()
+        t = self.raise_ticket()
+        self.asana_calls.clear()
+        service.add_comment(self.ada, t['number'], 'x' * config.LIMITS['comment'])
+        self.assertLessEqual(len(self.stories()[0][2]['text']), asana.COMMENT_LIMIT)
+        self.assertIn('x' * config.LIMITS['comment'], self.stories()[0][2]['text'])  # nothing of the reply is lost
+        self.assertEqual(len(asana.comment_text({'number': 1001}, 'A', True, 'y' * 9000)), asana.COMMENT_LIMIT)
+
+    def test_slack_still_hears_the_reporters_reply(self):
+        self.slack_on()
+        self.asana_on()
+        t = self.raise_ticket()
+        before = len(self.posts)
+        service.add_comment(self.ada, t['number'], 'Still failing.')
+        self.assertEqual(len(self.posts), before + 1)
+        self.assertNotIn('Still failing.', json.dumps(self.posts[-1]))  # as before: the reply text is not posted to Slack
+
+    def test_it_works_off_the_request_thread_as_it_does_in_production(self):
+        import time
+
+        asana.RUN_INLINE = False
+        self.asana_on()
+        t = self.raise_ticket()
+        deadline = time.time() + 5
+        while not service.get_ticket(self.root, t['number'])['asana_gid'] and time.time() < deadline:
+            time.sleep(0.02)
+        service.add_comment(self.ada, t['number'], 'From a worker thread.')
+        deadline = time.time() + 5
+        while not self.stories() and time.time() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(len(self.stories()), 1)
 
 
 class TestAsanaRequests(TicketCase):

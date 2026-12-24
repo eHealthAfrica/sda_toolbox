@@ -69,7 +69,7 @@ def fake_overlay(left, right, how='intersection'):
 class FallbackGridsCrs(unittest.TestCase):
     def setUp(self):
         OVERLAYS.clear()
-        self.route = load_route('target_area/ta_tools.py', geopandas=dict(GeoDataFrame=FakeGdf, overlay=fake_overlay))
+        self.route = load_route('target_area/ta_utils/ta_tools.py', geopandas=dict(GeoDataFrame=FakeGdf, overlay=fake_overlay))
 
     def test_every_overlay_has_the_same_crs_on_both_sides(self):
         voronoi = FakeGdf({
@@ -90,7 +90,7 @@ class FallbackGridsWithNothingToGrid(unittest.TestCase):
         OVERLAYS.clear()
 
     def test_no_cells_for_any_settlement_gives_an_empty_result_not_a_crash(self):
-        route = load_route('target_area/ta_tools.py', geopandas=dict(GeoDataFrame=FakeGdf, overlay=fake_overlay))
+        route = load_route('target_area/ta_utils/ta_tools.py', geopandas=dict(GeoDataFrame=FakeGdf, overlay=fake_overlay))
         route.create_grid_cells = lambda bounds, size, crs: FakeGdf({'geometry': []}, crs=crs)
         voronoi = FakeGdf({'geometry': [SimpleNamespace(bounds=(0, 0, 1, 1))], 'type': ['DEFAULT']}, crs=CRS)
 
@@ -105,14 +105,14 @@ class FallbackGridsWithNothingToGrid(unittest.TestCase):
         def empty_overlay(left, right, how='intersection'):
             return FakeGdf({'geometry': []}, crs=left.crs)
 
-        route = load_route('target_area/ta_tools.py', geopandas=dict(GeoDataFrame=FakeGdf, overlay=empty_overlay))
+        route = load_route('target_area/ta_utils/ta_tools.py', geopandas=dict(GeoDataFrame=FakeGdf, overlay=empty_overlay))
         voronoi = FakeGdf({'geometry': [SimpleNamespace(bounds=(0, 0, 100, 100))], 'type': ['DEFAULT']}, crs=CRS)
         self.assertEqual(len(route.fallback_grids(voronoi)), 0)
 
 
 class GriddedFallbackAndCleanup(unittest.TestCase):
     def test_cleanup_grids_drops_intermediate_cols_and_renames_residential(self):
-        route = load_route('target_area/ta_tools.py', geopandas=dict(GeoDataFrame=FakeGdf, overlay=fake_overlay))
+        route = load_route('target_area/ta_utils/ta_tools.py', geopandas=dict(GeoDataFrame=FakeGdf, overlay=fake_overlay))
         df = pd.DataFrame({
             'rowid': [1], 'unique_code': ['u1'], 'type': [None], 'type_1': ['BUA'], 'extent_type': ['DEFAULT'],
             'Residential': [4], 'Non-Residential': [1], 'building_count': [5], 'geometry': ['g'],
@@ -130,11 +130,11 @@ class GriddedFallbackAndCleanup(unittest.TestCase):
             seen_start_ids.append(start_id)
             return FakeGdf({
                 'rowid': [start_id], 'unique_code': missing['unique_code'].tolist(),
-                'type': ['DEFAULT'], 'geometry': [1],
+                'type': ['DEFAULT'], 'geometry': [100 + start_id],     # a grid of its own, not a copy of another
             }, crs=CRS)
 
         gridded = load_route(
-            'target_area/v1/gridded.py',
+            'target_area/gridded.py',
             geopandas=dict(GeoDataFrame=FakeGdf, overlay=fake_overlay),
             **{
                 'toolbox.spatial_mgr': dict(SpatialOps=SimpleNamespace(check_and_match_projection=lambda *a, **k: None)),
@@ -161,7 +161,9 @@ class GriddedFallbackAndCleanup(unittest.TestCase):
         gridded.prepare_ta_grids = lambda _v, prof, _g: base1 if prof == 'NON-BUA' else empty_base
         res2 = gridded.build_settlement_grids(voronoi2, FakeGdf(), FakeGdf(), 'unique_code')
         self.assertEqual(seen_start_ids[-1], 11)
-        self.assertEqual(sorted(res2['rowid'].tolist()), [10, 11])
+        # review_grids numbers the reviewed grids afresh, so every settlement keeps a grid with its own rowid
+        self.assertEqual(sorted(res2['unique_code'].tolist()), ['s1', 's2'])
+        self.assertEqual(sorted(res2['rowid'].tolist()), [1, 2])
 
 
 class NoCrsLessGeometryFrames(unittest.TestCase):

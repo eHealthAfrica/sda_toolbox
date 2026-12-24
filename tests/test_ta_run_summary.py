@@ -97,7 +97,7 @@ class Frame(pd.DataFrame):
 
 
 def preview_settlements():
-    tree = ast.parse((PACKAGE / 'target_area' / 'ta_tools.py').read_text(encoding='utf-8'))
+    tree = ast.parse((PACKAGE / 'target_area' / 'ta_utils' / 'ta_tools.py').read_text(encoding='utf-8'))
     node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'preview_settlements')
     namespace = {'DataError': type('DataError', (Problem,), {}), 'pd': pd, 'gpd': types.SimpleNamespace(GeoDataFrame=object)}
     exec(compile(ast.Module([node], []), 'ta_tools.preview_settlements', 'exec'), namespace)
@@ -291,7 +291,7 @@ class TestPreparePlannedList(unittest.TestCase):
         import re
         from typing import Optional
         self.error = PlannedDataError
-        self.ns = extract('target_area/v1/generate.py', ['_plain', 'prepare_planned_list'], {
+        self.ns = extract('target_area/generate.py', ['_plain', 'prepare_planned_list'], {
             're': re, 'Optional': Optional, 'gpd': types.SimpleNamespace(GeoDataFrame=object), 'DataError': self.error,
             'detect_unique_admin_field': fake_detect, 'construct_new_unique': fake_construct})
 
@@ -357,7 +357,7 @@ class TestCompileDatasets(unittest.TestCase):
         from typing import Any, Optional
         self.error = type('DataError', (Problem,), {})
         mod = run_summary()
-        self.ns = extract('target_area/v1/generate.py', ['TADatasets', 'compile_datasets'], {
+        self.ns = extract('target_area/generate.py', ['TADatasets', 'compile_datasets'], {
             'logging': logging, 'pd': pd, 'dataclass': dataclass, 'field': field, 'Optional': Optional, 'Any': Any,
             'gpd': types.SimpleNamespace(GeoDataFrame=GridFrame), 'DataError': self.error,
             'SkippedState': mod.SkippedState, 'planned_match': mod.planned_match})

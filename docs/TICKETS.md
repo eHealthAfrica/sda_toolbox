@@ -91,7 +91,8 @@ last number in the address of the **Fixes** and **Features and requests** tasks 
 `ASANA_TOKEN` is the token. `ASANA_FIXES_TASK` and `ASANA_FEATURES_TASK` are the two parent task ids; when only one
 is set it is used for every ticket. `ASANA_AUTO` is on by default and makes the subtask when the ticket is raised;
 set it to 0 to make subtasks only when an administrator presses **Send to Asana**. `ASANA_SYNC_STATUS` is on by
-default; set it to 0 to leave the Asana task alone when the ticket changes afterwards.
+default; set it to 0 to leave the Asana task alone when the ticket changes afterwards. `ASANA_COMMENTS` is on by
+default; set it to 0 to keep replies in the Toolbox (see "Replies" below).
 
 Each subtask is assigned to `ASANA_ASSIGNEE`, which is `me` unless set: the owner of the token. With a shared service
 account, set it to a person's email address or Asana user id instead, or to `none` to leave subtasks unassigned.
@@ -122,10 +123,26 @@ was refused, the parent task was not found, Asana is limiting requests, Asana co
 Asana** then tries again, and pressing it for a ticket that already has a task does nothing.
 
 Resolving a ticket completes its Asana task, and reopening the ticket reopens the task. A change of status also moves
-the Jira status field, and a change of priority moves the Priority, Jira priority and due date. Owner changes and
-replies stay in the Toolbox. It is one way: completing a task in Asana does not resolve the ticket (that
-would need an Asana webhook pointing at the Toolbox). The sandbox blanks the token, so a test ticket never makes a
-task on the real board.
+the Jira status field, and a change of priority moves the Priority, Jira priority and due date. Owner changes stay
+in the Toolbox. It is one way: completing a task in Asana does not resolve the ticket (that would need an Asana
+webhook pointing at the Toolbox). The sandbox blanks the token, so a test ticket never makes a task on the real board.
+
+#### Replies
+
+Every reply on a ticket is also posted as a comment on its Asana task, so the team can follow the conversation where
+they already work. That covers the reporter's replies and the support team's. Each comment starts with who wrote it
+and in which role, for example "Reply from Ada Obi (the reporter) on TK-1001 in the Toolbox:", then the reply. Asana
+shows the owner of the token as the author of every comment, which is why the name is in the text. Only the words
+of the reply go to Asana, never the reporter's browser details or email address.
+
+Internal notes are never posted, because Asana is open to people who are not Toolbox administrators. Status,
+owner and priority changes are not comments either (the status and priority already move the task's fields). A reply
+sent before the task existed, for instance when `ASANA_AUTO` is 0 and nobody has pressed **Send to Asana** yet, is
+posted on the task, in order, as soon as it is made. Comments are posted in the background like the rest, so a slow or
+refused call never holds up the reply. If Asana refuses one, the reply is still saved and an internal note says why
+(for example "Could not post a reply to the Asana task: Asana is limiting requests right now"). `ASANA_COMMENTS=0`
+turns this off without affecting the task's other updates, and `ASANA_SYNC_STATUS=0` does not stop the comments.
+A comment typed in Asana does not come back to the Toolbox, and the reporter never sees it: reply in the Toolbox.
 
 ### By hand, from Slack
 

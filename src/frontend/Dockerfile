@@ -18,7 +18,9 @@ WORKDIR /app
 
 # Dependency layer first, cached independently of source changes.
 COPY package.json package-lock.json ./
-RUN npm ci
+# A dropped connection (ECONNRESET) during the download is the usual reason this step fails on a laptop behind a
+# VPN or proxy, so npm is told to retry patiently instead of giving up on the first reset.
+RUN npm ci --fetch-retries=6 --fetch-retry-mintimeout=15000 --fetch-retry-maxtimeout=120000 --fetch-timeout=300000
 
 COPY . .
 
@@ -40,6 +42,9 @@ ENV VITE_JOB_LOGS=${VITE_JOB_LOGS}
 # 'sandbox' shows the sandbox strip and sign-in ribbon (docker-compose.sandbox.yml sets it); empty for the live app.
 ARG VITE_APP_ENV=
 ENV VITE_APP_ENV=${VITE_APP_ENV}
+# Minutes of inactivity before the person is signed out (never while a run is under way). 0 turns it off.
+ARG VITE_IDLE_MINUTES=30
+ENV VITE_IDLE_MINUTES=${VITE_IDLE_MINUTES}
 
 RUN npm run build
 

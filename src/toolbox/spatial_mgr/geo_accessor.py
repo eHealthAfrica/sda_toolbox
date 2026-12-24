@@ -16,8 +16,9 @@ class GeomColumns:
     @classmethod
     def get_geom_cols(cls, data: pd.DataFrame, enforce: bool) -> "GeomColumns":
         """find and retrieves the latitude and longitude columns from a dataset"""
-        x_field_options = cls._get_plausible_columns(data.columns, 'x', enforce)
-        y_field_options = cls._get_plausible_columns(data.columns, 'y', enforce)
+        fields = data.columns.tolist()
+        x_field_options = cls._get_plausible_columns(fields, 'x', enforce)
+        y_field_options = cls._get_plausible_columns(fields, 'y', enforce)
         x_numeric_options = cls._filter_numeric_columns(data, x_field_options)
         y_numeric_options = cls._filter_numeric_columns(data, y_field_options)
         x_field = cls._filter_coords(x_numeric_options, 'x', data)

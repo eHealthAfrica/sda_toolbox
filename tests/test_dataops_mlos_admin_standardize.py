@@ -166,5 +166,110 @@ class Headers(unittest.TestCase):
             self.assertNotIn('\n', value)
 
 
+class StandardizesTheColumnsItWasGiven(unittest.TestCase):
+    """standardize_admin_names works on the columns the route matched and checked (find_admin_columns), not on a
+    fresh search of its own, which can find other columns or none at all."""
+
+    def setUp(self):
+        try:
+            from toolbox.mlos import admin_boundary  # pulls in the database layer: skipped where that is absent
+        except ImportError as exc:
+            self.skipTest(f'toolbox.mlos.admin_boundary is not importable here: {exc}')
+        self.admin_boundary = admin_boundary
+
+    def test_names_are_matched_in_the_given_columns(self):
+        data = pd.DataFrame({'Region': ['Bauchi', 'Bauchi'], 'District': ['Alkalari', 'Gamawa'],
+                             'Area': ['Gwaram', 'Kafin Romi']})
+        boundary = pd.DataFrame({'statename': ['Bauchi', 'Bauchi'], 'lganame': ['Alkaleri', 'Gamawa'],
+                                 'wardname': ['Gwaram', 'Kafin Romi']})
+        columns = {'state': 'Region', 'lga': 'District', 'ward': 'Area', 'settlement': None}
+        out = self.admin_boundary.standardize_admin_names(data, columns, boundary)
+        self.assertEqual(list(out['District']), ['Alkaleri', 'Gamawa'])     # the misspelt LGA takes the boundary's name
+        self.assertEqual(list(data['District']), ['Alkalari', 'Gamawa'])    # the upload itself is left as it was
+
+    def test_names_come_out_title_cased_even_where_the_boundary_has_no_match(self):
+        # No settlement column (None), as the route allows; the state is never matched, only title-cased.
+        data = pd.DataFrame({'State': ['BAUCHI', 'BAUCHI'], 'LGA': ['GAMAWA', 'GAMAWA'],
+                             'Ward': ['KAFIN_ROMI', 'NOWHERE_NEAR']})
+        boundary = pd.DataFrame({'statename': ['Bauchi'], 'lganame': ['Gamawa'], 'wardname': ['Kafin Romi']})
+        columns = {'state': 'State', 'lga': 'LGA', 'ward': 'Ward', 'settlement': None}
+        out = self.admin_boundary.standardize_admin_names(data, columns, boundary)
+        self.assertEqual(list(out['State']), ['Bauchi', 'Bauchi'])
+        self.assertEqual(list(out['LGA']), ['Gamawa', 'Gamawa'])
+        self.assertEqual(list(out['Ward']), ['Kafin Romi', 'Nowhere-Near'])  # matched; unmatched but in the same form
+
+
+class TitleCasesTheAdminColumns(unittest.TestCase):
+    """standardize_admin, the first step of every standardization to the boundary."""
+
+    def setUp(self):
+        try:
+            from toolbox.mlos import AdminColumns
+            from toolbox.mlos.validation.update.standardize import standardize_admin
+        except ImportError as exc:
+            self.skipTest(f'toolbox.mlos is not importable here: {exc}')
+        self.admin_columns, self.standardize_admin = AdminColumns, standardize_admin
+
+    def test_title_case_and_hyphens(self):
+        data = pd.DataFrame({'s': ['BAUCHI'], 'l': ['gamawa'], 'w': ['kafin_romi'], 'n': ['unguwar sarki']})
+        out = self.standardize_admin(data, self.admin_columns('s', 'l', 'w', 'n'))
+        self.assertEqual(out.iloc[0].tolist(), ['Bauchi', 'Gamawa', 'Kafin-Romi', 'Unguwar Sarki'])
+
+    def test_a_level_without_a_column_is_skipped(self):
+        data = pd.DataFrame({'s': ['KANO'], 'l': ['GWALE'], 'w': ['DAUSAYI']})
+        out = self.standardize_admin(data, self.admin_columns('s', 'l', 'w', None))
+        self.assertEqual(out.iloc[0].tolist(), ['Kano', 'Gwale', 'Dausayi'])
+
+    def test_a_closing_roman_numeral_stays_in_capitals(self):
+        data = pd.DataFrame({'s': ['BAUCHI'], 'l': ['GAMAWA'], 'w': ['KAFIN ROMI IV']})
+        self.assertEqual(self.standardize_admin(data, self.admin_columns('s', 'l', 'w'))['w'].tolist(), ['Kafin Romi IV'])
+
+    def test_codes_and_blanks_are_kept(self):
+        numeric = pd.DataFrame({'s': ['KANO'], 'l': ['GWALE'], 'w': [101]})
+        self.assertEqual(self.standardize_admin(numeric, self.admin_columns('s', 'l', 'w'))['w'].tolist(), [101])
+        mixed = pd.DataFrame({'s': ['KANO'] * 3, 'l': ['GWALE', None, 'GWALE'], 'w': ['DAUSAYI', 7, None]})
+        out = self.standardize_admin(mixed, self.admin_columns('s', 'l', 'w'))
+        self.assertEqual(out['w'].tolist()[:2], ['Dausayi', 7])
+        self.assertTrue(pd.isna(out['w'].iloc[2]) and pd.isna(out['l'].iloc[1]))
+
+
+class NumberedNames(unittest.TestCase):
+    """Ward names that end in a number, written in figures in one place and in Roman numerals in the other. Matched
+    at the ward cutoff (90), with the state and LGA in front, as standardize_admin_records_to_boundary does."""
+
+    WARDS = ['Bauchi*Gamawa*Kafin Romi 1', 'Bauchi*Gamawa*Kafin Romi 2', 'Bauchi*Gamawa*Kafin Romi 3',
+             'Bauchi*Gamawa*Udubo II', 'Bauchi*Gamawa*Ward C', 'Bauchi*Gamawa*Ward D', 'Bauchi*Gamawa*Gwale']
+
+    def setUp(self):
+        try:
+            from toolbox.mlos.validation.update.standardize import compare_admin_data_ii
+        except ImportError as exc:
+            self.skipTest(f'toolbox.mlos is not importable here: {exc}')
+        self.match = lambda ward: compare_admin_data_ii(f'Bauchi*Gamawa*{ward}', self.WARDS, 90).split('*')[-1]
+
+    def test_roman_numerals_and_figures_match_the_same_number(self):
+        for ward, expected in (('Kafin Romi I', 'Kafin Romi 1'), ('Kafin Romi II', 'Kafin Romi 2'),
+                               ('Kafin Romi III', 'Kafin Romi 3'), ('kafin-romi ii', 'Kafin Romi 2'),
+                               ('Kafin Romi 03', 'Kafin Romi 3'), ('Udubo 2', 'Udubo II')):
+            self.assertEqual(self.match(ward), expected, ward)
+
+    def test_a_number_the_boundary_does_not_have_is_left_as_it_is(self):
+        # Kafin Romi 1, 2 and 3 all score the same against these; without the rule the first one listed won.
+        self.assertEqual(self.match('Kafin Romi IV'), 'Kafin Romi IV')
+        self.assertEqual(self.match('Kafin Romi 4'), 'Kafin Romi 4')
+        self.assertEqual(self.match('Udubo 1'), 'Udubo 1')
+
+    def test_a_name_without_a_number_never_takes_one(self):
+        self.assertEqual(self.match('Udubo'), 'Udubo')                 # not Udubo II, the only Udubo there is
+        self.assertEqual(self.match('Kafin Romi'), 'Kafin Romi')       # not one of Kafin Romi 1, 2 or 3
+        self.assertEqual(self.match('Gwalee'), 'Gwale')                # unnumbered to unnumbered still matches
+
+    def test_letters_and_plain_names_match_as_before(self):
+        self.assertEqual(self.match('Ward C'), 'Ward C')               # C and D are letters, not 100 and 500
+        self.assertEqual(self.match('Ward D'), 'Ward D')
+        self.assertEqual(self.match('Gwalee'), 'Gwale')
+        self.assertEqual(self.match('Kafn Romi 2'), 'Kafin Romi 2')
+
+
 if __name__ == '__main__':
     unittest.main()

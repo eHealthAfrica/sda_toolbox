@@ -124,4 +124,10 @@ EXPOSE 8000
 # — the `if __name__ == "__main__":` block in that file calls
 # `ngrok.connect()`, a dev-only public-tunnel workflow with no place here.
 # Invoke uvicorn directly against the ASGI app object instead.
-CMD ["uvicorn", "toolbox.sda_toolbox:app", "--host", "0.0.0.0", "--port", "8000"]
+#
+# --proxy-headers / --forwarded-allow-ips: behind the frontend's nginx (and a hosting platform's own proxy) every
+# request arrives from the proxy's address. With these two flags uvicorn takes the real client address from
+# X-Forwarded-For instead, so the sign-in rate limit (30 attempts per 10 minutes per address) and the sign-in
+# log are per person, not shared by everyone behind the proxy. In a deployment only the frontend should be
+# public, so that only the proxy can set that header; a client that can reach port 8000 directly could forge it.
+CMD ["uvicorn", "toolbox.sda_toolbox:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]

@@ -143,7 +143,9 @@ export function computeContactByGroup(
   }
   return Array.from(sums.entries())
     .map(([group, { sum, count }]) => ({ group, avgContact: count > 0 ? sum / count : 0, total: count }))
-    .sort((a, b) => b.total - a.total)
+    // Highest average contact first, so the bars read as a ranked list. Ties
+    // fall back to the larger group, then to the name, so the order is stable.
+    .sort((a, b) => b.avgContact - a.avgContact || b.total - a.total || a.group.localeCompare(b.group))
 }
 
 // ---- coverage ----
@@ -170,6 +172,10 @@ export interface GroupCoverageEntry {
   'Partially Covered': number
   'Poorly Covered': number
   'No Coverage': number
+  // Settlements with no recognised coverage value ('Not Found' in the result,
+  // or blank) — kept so the stacked bar's length equals the group's
+  // settlement count and the chart can be ordered by it.
+  'Not Found': number
   total: number
 }
 
@@ -190,6 +196,7 @@ export function computeCoverageByGroup(
         'Partially Covered': 0,
         'Poorly Covered': 0,
         'No Coverage': 0,
+        'Not Found': 0,
         total: 0,
       })
     }
@@ -200,7 +207,15 @@ export function computeCoverageByGroup(
       entry[raw as SettlementCoverageCategory] += 1
     }
   }
-  return Array.from(byGroup.values()).sort((a, b) => b.total - a.total)
+  const entries = Array.from(byGroup.values())
+  for (const entry of entries) {
+    entry['Not Found'] =
+      entry.total - entry['Fully Covered'] - entry['Partially Covered'] - entry['Poorly Covered'] - entry['No Coverage']
+  }
+  // Most settlements first. Every settlement is in exactly one segment, so
+  // the bars are visibly longest-first. Ties fall back to the name so the
+  // order never shifts between runs.
+  return entries.sort((a, b) => b.total - a.total || a.group.localeCompare(b.group))
 }
 
 // Average `contact_proportion` across records that have one — a quick-scan

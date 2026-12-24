@@ -1,5 +1,6 @@
-import { createContext, useCallback, useContext, useMemo, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
+import { setActiveRuns } from '../api/activity'
 import type { AppView } from '../components/layout/AppShell'
 
 // Session-scoped job tracker — the real (not fabricated) data source behind
@@ -59,6 +60,12 @@ export function JobTrackerProvider({ children }: { children: ReactNode }) {
   const failJob = useCallback((id: string) => {
     setJobs((prev) => prev.map((j) => (j.id === id ? { ...j, status: 'failed', endedAt: Date.now() } : j)))
   }, [])
+
+  // Tell the idle sign-out (auth/IdleGuard) which runs are under way, so it never ends a session under one.
+  useEffect(() => {
+    setActiveRuns(jobs.filter((job) => job.status === 'active').map((job) => job.label))
+  }, [jobs])
+  useEffect(() => () => setActiveRuns([]), [])
 
   const value = useMemo(() => ({ jobs, startJob, completeJob, failJob }), [jobs, startJob, completeJob, failJob])
 
